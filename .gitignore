@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+test_ortam/
+build/
+dist/
+*.spec
+
+# Editör
+.vscode/
+.idea/
+
+# Kişisel ayar ve veriler (her kullanıcıda farklı, repoya girmemeli)
+ada_ayar.json
+kisayollar.json
+notlar.json
+*.tmp
+
+# Yedekler ve geliştirme sırasında kullanılan yama dosyaları
+*.bak
+*.bak[0-9]*
+*.py.bak*
+*_yamasi.py
+ikon_onizleme.png
+
+# Arka plan resmi: telif sorunu olmasın diye repoya konmuyor.
+# Kendi resmini "kapsul.jpg" adıyla ya da Ayarlar > Görünüm'den seçebilirsin.
+kapsul.jpg
