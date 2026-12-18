@@ -1,0 +1,206 @@
+"""Dinamik Ada: ada ve görev çubuğu tek uygulamada.
+
+Çalıştırma:
+    python dinamik_ada.py             ada + görev çubuğu (zaten açıksa hiçbir şey yapmaz)
+    python dinamik_ada.py --ayarlar   ayarlar penceresi
+Derlenmiş hali: DinamikAda.exe (aynı seçeneklerle). Exe olarak çalışırken "Windows açılınca başlat"
+ayarı açıksa kendini kullanıcının başlangıç listesine (HKCU\\...\\Run) ekler.
+
+İkisi tek süreçte çalıştığı için Qt, müzik izleyicisi ve sistem okumaları bir kez yüklenir.
+Ayarlar uygulaması bu süreçle ada_ayar.json üzerinden konuşur:
+    taskbar_on    görev çubuğu açık mı (varsayılan açık)
+    app_quit      uygulamayı düzgünce kapat (Windows çubuğunu geri getirerek)
+    autostart     Windows açılınca başlat (varsayılan açık)
+Çalışma durumu ada_durum.json dosyasına yazılır.
+"""
+import ctypes
+import json
+import os
+import sys
+from datetime import datetime
+
+import ada_tema as T
+
+HERE = T.app_dir()
+PREFS_PATH = os.path.join(HERE, "ada_ayar.json")
+STATUS_PATH = os.path.join(HERE, "ada_durum.json")
+LOG_PATH = os.path.join(HERE, "dinamik_ada.log")
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "DinamikAda"
+MUTEX_NAME = "Local\\DinamikAda.Ana"
+
+
+def redirect_output():
+    """Konsolsuz (pythonw / exe) çalışırken hatalar kaybolmasın: günlük dosyasına yaz."""
+    if sys.stderr is not None and sys.stdout is not None:
+        return
+    try:
+        if os.path.exists(LOG_PATH) and os.path.getsize(LOG_PATH) > 512 * 1024:
+            os.replace(LOG_PATH, LOG_PATH + ".eski")
+        log = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+    except Exception:
+        return
+    sys.stdout = sys.stdout or log
+    sys.stderr = sys.stderr or log
+    import faulthandler
+    faulthandler.enable(log)
+    print("---", datetime.now().strftime("%d.%m.%Y %H:%M:%S"), "başladı", " ".join(sys.argv[1:]))
+
+
+def load_prefs():
+    try:
+        with open(PREFS_PATH, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def update_prefs(**kw):
+    d = load_prefs()
+    for k, v in kw.items():
+        if v is None:
+            d.pop(k, None)
+        else:
+            d[k] = v
+    tmp = PREFS_PATH + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, PREFS_PATH)
+    except Exception as e:
+        print("Ayar yazılamadı:", e)
+
+
+def write_status(**kw):
+    try:
+        with open(STATUS_PATH, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), **kw}, f)
+    except Exception:
+        pass
+
+
+def clear_status():
+    try:
+        os.remove(STATUS_PATH)
+    except Exception:
+        pass
+
+
+def set_autostart(on):
+    """Yalnızca derlenmiş exe kendini başlangıca ekler (betik yolu taşınabilir değil)."""
+    if not T.FROZEN:
+        return
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
+                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as k:
+            want = f'"{sys.executable}"'
+            try:
+                cur = winreg.QueryValueEx(k, RUN_NAME)[0]
+            except FileNotFoundError:
+                cur = None
+            if on and cur != want:
+                winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, want)
+            elif not on and cur is not None:
+                winreg.DeleteValue(k, RUN_NAME)
+    except Exception as e:
+        print("Başlangıç kaydı değiştirilemedi:", e)
+
+
+def single_instance():
+    """İkinci kopya açılmasın. Tutamaç süreç boyunca açık kalmalı."""
+    k32 = ctypes.windll.kernel32
+    h = k32.CreateMutexW(None, False, MUTEX_NAME)
+    if k32.GetLastError() == 183:                 # ERROR_ALREADY_EXISTS
+        return None
+    return h
+
+
+def app_icon():
+    from PyQt6.QtGui import QIcon
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(base, "DinamikAda.png")
+    return QIcon(path) if os.path.exists(path) else QIcon()
+
+
+def run_settings():
+    from PyQt6.QtGui import QFont
+    from PyQt6.QtWidgets import QApplication
+    import ada_ayarlari
+    app = QApplication(sys.argv)
+    app.setFont(QFont(T.ui_family(), 10))
+    app.setWindowIcon(app_icon())
+    win = ada_ayarlari.Ayarlar()
+    win.show()
+    return app.exec()
+
+
+def run_main():
+    mutex = single_instance()
+    if mutex is None:
+        print("Dinamik Ada zaten çalışıyor.")
+        return 0
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtGui import QFont
+    from PyQt6.QtWidgets import QApplication
+    import island_qt as ISL
+    import gorev_cubugu as G
+
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    app.setFont(QFont(T.ui_family(), 10))
+    app.setWindowIcon(app_icon())
+    update_prefs(app_quit=None, taskbar_quit=None)
+
+    island = ISL.Island()
+    island.show()
+    state = {"bar": None, "mtime": None}
+
+    def sync():
+        try:
+            m = os.path.getmtime(PREFS_PATH)
+        except Exception:
+            m = 0.0
+        if m == state["mtime"]:
+            return
+        state["mtime"] = m
+        d = load_prefs()
+        if d.get("app_quit"):
+            update_prefs(app_quit=None)
+            app.quit()
+            return
+        if d.get("taskbar_quit"):                  # eski ayarlar sürümü "Kapat" dediyse
+            update_prefs(taskbar_quit=None, taskbar_on=False)
+            return
+        want = bool(d.get("taskbar_on", True))
+        bar = state["bar"]
+        if want and bar is None:
+            state["bar"] = G.Taskbar(media=island.media, embedded=True)
+            state["bar"].show()
+        elif not want and bar is not None:
+            bar.shutdown()
+            state["bar"] = None
+        set_autostart(bool(d.get("autostart", True)))
+        write_status(taskbar=state["bar"] is not None, started=datetime.now().isoformat(timespec="seconds"))
+
+    def on_quit():
+        if state["bar"] is not None:
+            state["bar"].shutdown()
+            state["bar"] = None
+        G._restore_native()
+        clear_status()
+
+    app.aboutToQuit.connect(on_quit)
+    sync()
+    timer = QTimer()
+    timer.timeout.connect(sync)
+    timer.start(1000)
+    code = app.exec()
+    ctypes.windll.kernel32.CloseHandle(mutex)
+    return code
+
+
+if __name__ == "__main__":
+    redirect_output()
+    sys.exit(run_settings() if "--ayarlar" in sys.argv[1:] else run_main())

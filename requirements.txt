@@ -1,4 +1,5 @@
 # Windows 10/11 için gerekli paketler
+# (exe derlemek için ayrıca: pip install pyinstaller)
 PyQt6>=6.5
 psutil>=5.9
 

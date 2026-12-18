@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
-from PyQt6.QtCore import (QByteArray, QEasingCurve, QFileInfo, QPointF, QRectF, QSize, QSizeF, Qt, QTimer,
+from PyQt6.QtCore import (QByteArray, QEasingCurve, QFileInfo, QPointF, QRect, QRectF, QSize, QSizeF, Qt, QTimer,
                           QVariantAnimation)
 from PyQt6.QtGui import (QBrush, QColor, QCursor, QFont, QFontMetrics, QImage,
                          QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileDial
                              QListWidgetItem, QMenu, QPushButton, QVBoxLayout, QWidget)
 
 from PyQt6.QtWidgets import QLabel, QPlainTextEdit
+import ada_tema as T
 from winrt.windows.foundation import Size
 from winrt.windows.media.control import (
     GlobalSystemMediaTransportControlsSessionManager as MediaManager,
@@ -63,18 +64,20 @@ except Exception:
 
 # ------------------------- AYARLAR -------------------------
 W, H = 700, 290           # pencere (tuval) boyutu (şarj ışınları için geniş)
-SMALL = (140, 34)         # boşta küçük kapsül (saat + hava)
-SMALL_MUSIC = (270, 34)   # müzik varken küçük kapsül
-BIG = (360, 92)           # fareyle üstüne gelince genişlemiş hali
-NOTIF = (360, 70)         # bildirim geldiğinde hali
+SMALL = (150, 36)         # boşta küçük kapsül (saat + hava)
+SMALL_MUSIC = (280, 36)   # müzik varken küçük kapsül
+BIG = (420, 136)          # fareyle üstüne gelince genişlemiş hali (müzik / saat)
+NOTIF = (380, 74)         # bildirim geldiğinde hali
 NOTIF_ICON = 46           # bildirimdeki logo / profil fotoğrafı boyutu
-SYS = (360, 120)          # sistem durumu ve uygulamalar paneli
-CHARGE = (250, 34)        # şarj takılınca küçük kapsül
-TAB_H = 44                # üstteki sekme çubuğunun yüksekliği
-BG_SIZE = (420, 280)      # arka plan resminin hazırlandığı en büyük boyut
-MAX_RAD = 30              # köşe yuvarlaklığı
+SYS = (420, 124)          # sistem durumu ve uygulamalar paneli
+CHARGE = (230, 36)        # şarj takılınca küçük kapsül
+TAB_H = 40                # üstteki sekme çubuğunun yüksekliği
+BG_SIZE = (420, 280)      # (eski) arka plan resminin hazırlandığı en büyük boyut
+MAX_RAD = 26              # köşe yuvarlaklığı
 ART_S = 24                # küçük halde albüm kapağı boyutu
-ART_B = 64                # büyük halde albüm kapağı boyutu
+ART_B = 76                # büyük halde albüm kapağı boyutu
+GLASS_TINT = 0.5          # camın koyuluğu (0 = tamamen şeffaf, 1 = koyu); ayarlardan değişir
+GLASS_BLUR = True         # arkadaki masaüstünü bulanıklaştır (Windows); kapalıysa koyu düz cam
 DURATION = 0.20           # açılma/kapanma süresi (saniye)
 NOTIF_SECONDS = 20        # bildirim ekranda kaç saniye kalsın
 
@@ -101,7 +104,7 @@ MGM_HEADERS = {"Origin": "https://www.mgm.gov.tr",
                "User-Agent": "Mozilla/5.0"}
 # -----------------------------------------------------------
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = T.app_dir()
 APPS_PATH = os.path.join(HERE, APPS_FILE)
 
 
@@ -498,6 +501,8 @@ class SystemWatcher(threading.Thread):
         self.data = {"cpu": 0.0, "ram": 0.0, "disk": 0.0, "disk_activity": False,
                      "down": 0.0, "up": 0.0, "battery": None}
         self.charge_events = queue.Queue()
+        self.active = False          # sistem sayfası açıkken True
+        self.wake = threading.Event()
 
     def run(self):
         if not HAS_PSUTIL:
@@ -517,8 +522,26 @@ class SystemWatcher(threading.Thread):
         t0 = time.time()
         plugged = None
         cpu, disk, activity = 0.0, 0.0, False
+        idle_ticks = 0
         while True:
-            time.sleep(1)
+            self.wake.wait(1.0)
+            self.wake.clear()
+            if not self.active:                     # sayfa kapalı: yalnızca 3 sn'de bir pil (şarj animasyonu)
+                idle_ticks += 1
+                if idle_ticks % 3:
+                    continue
+                try:
+                    bat = psutil.sensors_battery()
+                    if bat:
+                        pl = bool(bat.power_plugged)
+                        if pl and plugged is False:
+                            self.charge_events.put(True)
+                        plugged = pl
+                        self.data = {**self.data, "battery": round(bat.percent)}
+                except Exception:
+                    pass
+                last, t0 = net_totals(), time.time()   # açılınca ilk hız değeri doğru çıksın
+                continue
             try:
                 now = time.time()
                 rx, tx = net_totals()
@@ -629,12 +652,24 @@ class NotificationWatcher(threading.Thread):
             await asyncio.sleep(1)
 
 
+def _secs(v):
+    """WinRT TimeSpan -> saniye (timedelta ya da 100 ns tik sayısı gelebilir)."""
+    try:
+        return float(v.total_seconds())
+    except AttributeError:
+        try:
+            return float(v) / 10_000_000
+        except Exception:
+            return 0.0
+
+
 class MediaWatcher(threading.Thread):
     """Windows medya oturumunu OLAY tabanlı izler (şarkı/oynatma değişince anında tepki verir).
     Olaylar kaçarsa diye 2 saniyede bir yedek kontrol de yapar."""
 
     EMPTY = {"title": "", "artist": "", "playing": False, "art": None,
-             "can_prev": True, "can_next": True, "art_generic": False}
+             "can_prev": True, "can_next": True, "art_generic": False,
+             "pos": 0.0, "dur": 0.0, "t_at": 0.0, "can_seek": False}
 
     def __init__(self):
         super().__init__(daemon=True)
@@ -752,6 +787,25 @@ class MediaWatcher(threading.Thread):
             self._art_generic = False
             self._key_time = time.time()
         await self.update_art(p, key)
+        pos = dur = 0.0
+        can_seek = False
+        try:
+            tl = s.get_timeline_properties()
+            dur = max(0.0, _secs(tl.end_time) - _secs(tl.start_time))
+            pos = _secs(tl.position)
+            try:
+                lu = tl.last_updated_time
+                age = (datetime.now(lu.tzinfo) - lu).total_seconds() if lu else 0.0
+                if status == PlayStatus.PLAYING and 0 < age < 3600:
+                    pos += age
+            except Exception:
+                pass
+            try:
+                can_seek = bool(pi.controls.is_playback_position_enabled)
+            except Exception:
+                can_seek = False
+        except Exception:
+            pass
         self.info = {
             "title": key[0],
             "artist": key[1],
@@ -760,6 +814,10 @@ class MediaWatcher(threading.Thread):
             "can_prev": can_prev,
             "can_next": can_next,
             "art_generic": self._art_generic,
+            "pos": min(pos, dur) if dur else 0.0,
+            "dur": dur,
+            "t_at": time.time(),
+            "can_seek": can_seek,
         }
 
     async def main(self):
@@ -783,6 +841,29 @@ class MediaWatcher(threading.Thread):
             except asyncio.TimeoutError:
                 pass
             self.wake.clear()
+
+    def seek(self, seconds):
+        s = self.session
+        if not self.loop or not s:
+            return
+        self.info = {**self.info, "pos": seconds, "t_at": time.time()}
+
+        async def go():
+            try:
+                await s.try_change_playback_position_async(int(seconds * 10_000_000))
+            except Exception as e:
+                print("Sarma hatası:", e)
+            self.wake.set()
+
+        asyncio.run_coroutine_threadsafe(go(), self.loop)
+
+    def live_pos(self):
+        """Şu anki çalma konumu (saniye): son okumadan bu yana geçen süreyi ekler."""
+        i = self.info
+        if not i.get("dur"):
+            return 0.0
+        p = i["pos"] + (time.time() - i["t_at"] if i["playing"] else 0.0)
+        return max(0.0, min(p, i["dur"]))
 
     def command(self, name):
         s = self.session
@@ -897,10 +978,10 @@ def dominant_color(img):
     return QColor.fromHsv(h, min(sat, 255), v)
 
 
-def mk_font(size, bold=False, family="Segoe UI"):
-    f = QFont(family)
+def mk_font(size, bold=False, family=None):
+    f = QFont(family or T.ui_family())
     f.setPointSizeF(size)
-    f.setBold(bold)
+    f.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
     return f
 
 
@@ -1200,6 +1281,7 @@ def _wx_svg(shapes):
 
 
 _WX_CACHE = {}
+_WX_PM = {}
 
 
 def draw_wx(p, kind, cx, cy, s, night=False):
@@ -1211,10 +1293,21 @@ def draw_wx(p, kind, cx, cy, s, night=False):
     if r is None:
         r = QSvgRenderer(QByteArray(_wx_svg(_wx_icon(kind, night)).encode("utf-8")))
         _WX_CACHE[(kind, night)] = r
-    p.save()
-    p.setRenderHints(AA)
-    r.render(p, QRectF(cx - s / 2, cy - s / 2, s, s))
-    p.restore()
+    dpr = max(1.0, p.device().devicePixelRatioF()) if p.device() else 1.0
+    pk = (kind, night, round(s, 1), dpr)
+    pm = _WX_PM.get(pk)
+    if pm is None:                                  # SVG'yi bir kez resme çevir, sonra hep onu çiz
+        px = max(1, int(round(s * dpr)))
+        img = QImage(px, px, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(Qt.GlobalColor.transparent)
+        ip = QPainter(img)
+        ip.setRenderHints(AA)
+        r.render(ip, QRectF(0, 0, px, px))
+        ip.end()
+        pm = QPixmap.fromImage(img)
+        pm.setDevicePixelRatio(dpr)
+        _WX_PM[pk] = pm
+    p.drawPixmap(QPointF(cx - s / 2, cy - s / 2), pm)
 
 
 # ------------------------- Ada -------------------------
@@ -1398,6 +1491,8 @@ class VolumeWatcher(threading.Thread):
         self.data = {"ok": False, "err": "", "master": 0.0, "mute": False, "apps": []}
         self.cmds = queue.Queue()
         self.wake = threading.Event()
+        self.active = False          # ses sayfası açıkken True: sık oku; kapalıyken seyrek
+        self._ep = None
 
     def set(self, key, value=None, mute=None):
         """key: 'master' ya da uygulama adı. Ekranda hemen görünsün diye iyimser güncelleme yapar."""
@@ -1428,8 +1523,13 @@ class VolumeWatcher(threading.Thread):
             name = "Sistem"
         return name[:-4] if name.lower().endswith(".exe") else name
 
+    def endpoint(self, AU):
+        if self._ep is None:
+            self._ep = self._make_endpoint(AU)
+        return self._ep
+
     @staticmethod
-    def endpoint(AU):
+    def _make_endpoint(AU):
         dev = AU.GetSpeakers()
         ep = getattr(dev, "EndpointVolume", None)
         if ep is None:                                  # eski pycaw sürümleri
@@ -1458,10 +1558,11 @@ class VolumeWatcher(threading.Thread):
                 self.apply(AU)
                 self.data = self.read(AU)
             except Exception as e:
+                self._ep = None                          # cihaz değişmiş olabilir: yeniden bul
                 self.data = {**self.data, "ok": False, "err": "Ses cihazı okunamadı"}
                 if DEBUG:
                     print("Ses hatası:", e)
-            self.wake.wait(0.4)
+            self.wake.wait(0.4 if self.active else 5.0)
             self.wake.clear()
 
     def apply(self, AU):
@@ -1579,21 +1680,24 @@ class Island(QWidget):
         self.bg_pm = None
         self.load_bg()
 
-        self.f_time_s = mk_font(11, True, "Segoe UI Symbol")
-        self.f_title = mk_font(11, True)
+        self._blur_ok = False
+        self._rgn_key = None
+        self.f_time_s = mk_font(10.5, True)
+        self.f_title = mk_font(13.5, True, T.display_family())
         self.f_small_title = mk_font(10, True)
-        self.f_artist = mk_font(9)
-        self.f_clock = mk_font(16, True)
-        self.f_weather = mk_font(10, False, "Segoe UI Symbol")
-        self.f_weather_b = mk_font(11, True, "Segoe UI Symbol")
-        self.f_tiny = mk_font(8)
-        self.f_n_app = mk_font(8)
+        self.f_artist = mk_font(10.5)
+        self.f_clock = mk_font(24, True, T.display_family())
+        self.f_weather = mk_font(10)
+        self.f_weather_b = mk_font(10.5, True)
+        self.f_tiny = mk_font(8.5)
+        self.f_time = mk_font(8.5)
+        self.f_n_app = mk_font(8.5)
         self.f_n_title = mk_font(10, True)
         self.f_n_body = mk_font(9)
-        self.f_letter = mk_font(12, True)
-        self.f_sys_label = mk_font(7.5, True)
-        self.f_sys_val = mk_font(10, True)
-        self.f_charge = mk_font(11, True, "Segoe UI Symbol")
+        self.f_letter = mk_font(13, True)
+        self.f_sys_label = mk_font(8.5)
+        self.f_sys_val = mk_font(10.5, True)
+        self.f_charge = mk_font(10.5, True)
 
         self.anim = QVariantAnimation(self)
         self.anim.setDuration(int(DURATION * 1000))
@@ -1623,28 +1727,10 @@ class Island(QWidget):
 
     # --- arka plan resmi ---
     def load_bg(self):
-        try:
-            path = os.path.join(HERE, BG_FILE)
-            if not os.path.exists(path):
-                return
-            img = QImage(path)
-            if img.isNull():
-                return
-            dpr = self.devicePixelRatioF()
-            tw, th = int(BG_SIZE[0] * dpr), int(BG_SIZE[1] * dpr)
-            img = img.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                             Qt.TransformationMode.SmoothTransformation)
-            img = img.copy((img.width() - tw) // 2, (img.height() - th) // 2, tw, th)
-            pm = QPixmap.fromImage(img)
-            if DARKEN > 0:
-                pp = QPainter(pm)
-                pp.fillRect(pm.rect(), QColor(0, 0, 0, int(255 * DARKEN)))
-                pp.end()
-            pm.setDevicePixelRatio(dpr)
-            self.bg_pm = pm
-        except Exception as e:
-            print("Arka plan yüklenemedi:", e)
-            self.bg_pm = None
+        """Eski arka plan resmi özelliği kaldırıldı: ada artık buzlu cam."""
+        self.bg_pm = None
+
+    # --- buzlu cam: Windows bulanıklığı ve pencere bölgesi ---
 
     # --- yardımcılar ---
     def small_size(self):
@@ -1836,49 +1922,189 @@ class Island(QWidget):
             opt.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
         p.drawText(rect, s, opt)
 
-    def draw_controls(self, p, tx, cy, playing, can_prev=True, can_next=True):
+    def draw_controls(self, p, cy, x2, playing, can_prev=True, can_next=True):
+        """Sağda: geri sar, oynat/duraklat (büyük), ileri sar."""
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor("white"))
-        s = 7.5
         base = p.opacity()
-        # geri
-        p.setOpacity(base if can_prev else base * 0.3)
-        cx = tx + 20
-        p.drawRoundedRect(QRectF(cx - s, cy - s, 2.2, 2 * s), 1, 1)
-        p.drawPolygon(QPolygonF([QPointF(cx + s, cy - s), QPointF(cx + s, cy + s),
-                                 QPointF(cx - s + 3, cy)]))
-        # oynat / duraklat
+
+        def tri(cx, cy, s, left):
+            d = -1 if left else 1
+            p.drawPolygon(QPolygonF([QPointF(cx - d * s * 0.5, cy - s * 0.62),
+                                     QPointF(cx - d * s * 0.5, cy + s * 0.62),
+                                     QPointF(cx + d * s * 0.55, cy)]))
+
+        for cx, left, ok in ((x2 - 124, True, can_prev), (x2 - 30, False, can_next)):
+            p.setOpacity(base * (0.62 if ok else 0.22))
+            s = 9.0
+            tri(cx - (4.6 if left else -4.6), cy, s, left)
+            tri(cx + (4.6 if left else -4.6), cy, s, left)
         p.setOpacity(base)
-        cx = tx + 70
+        cx = x2 - 77
         if playing:
-            p.drawRoundedRect(QRectF(cx - s * 0.8, cy - s, 4.2, 2 * s), 1.2, 1.2)
-            p.drawRoundedRect(QRectF(cx + s * 0.8 - 4.2, cy - s, 4.2, 2 * s), 1.2, 1.2)
+            p.drawRoundedRect(QRectF(cx - 8, cy - 11, 5.5, 22), 1.6, 1.6)
+            p.drawRoundedRect(QRectF(cx + 2.5, cy - 11, 5.5, 22), 1.6, 1.6)
         else:
-            p.drawPolygon(QPolygonF([QPointF(cx - s * 0.8, cy - s), QPointF(cx - s * 0.8, cy + s),
-                                     QPointF(cx + s, cy)]))
-        # ileri
-        p.setOpacity(base if can_next else base * 0.3)
-        cx = tx + 120
-        p.drawRoundedRect(QRectF(cx + s - 2.2, cy - s, 2.2, 2 * s), 1, 1)
-        p.drawPolygon(QPolygonF([QPointF(cx - s, cy - s), QPointF(cx - s, cy + s),
-                                 QPointF(cx + s - 3, cy)]))
-        p.setOpacity(base)
+            p.drawPolygon(QPolygonF([QPointF(cx - 7, cy - 11), QPointF(cx - 7, cy + 11),
+                                     QPointF(cx + 10, cy)]))
 
     # --- çizim ---
+    def island_rect(self):
+        x1 = (W - self.w) / 2
+        return QRect(int(x1) - 2, 0, int(self.w) + 5, int(self.h) + 3)
+
+    def update(self, *args):
+        """Bağımsız çağrıda tüm pencereyi değil, yalnızca adanın şimdiki ve önceki alanını yeniden çiz."""
+        if args:
+            return super().update(*args)
+        r = self.island_rect()
+        prev = getattr(self, "_last_rect", None)
+        self._last_rect = r
+        super().update(r.united(prev) if prev is not None else r)
+
     def paintEvent(self, ev):
-        dpr = self.devicePixelRatioF()
-        layer = QPixmap(int(W * dpr), int(H * dpr))
-        layer.setDevicePixelRatio(dpr)
-        layer.fill(Qt.GlobalColor.transparent)
-        p = QPainter(layer)
+        p = QPainter(self)
+        p.setClipRect(ev.rect())
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        p.fillRect(ev.rect(), Qt.GlobalColor.transparent)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         p.setRenderHints(AA)
         self.draw_island(p)
         p.end()
 
-        wp = QPainter(self)
-        wp.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        wp.drawPixmap(0, 0, layer)
-        wp.end()
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(0, self.apply_glass)
+
+    def apply_glass(self):
+        """Cam Qt'nin yarı saydamlığıyla çizilir. Windows akrilik bulanıklığı bu tür (katmanlı)
+        pencerede tüm pencereyi siyaha boyadığı için kullanılmaz; eski bir sürümden kalmışsa kapatılır."""
+        hwnd = int(self.winId())
+        T.set_blur_behind(hwnd, False)
+        T.clear_region(hwnd)
+        self._blur_ok = False
+        self._rgn_key = None
+        self.update()
+
+    def sync_region(self, x1, w, h, rad):
+        if not self._blur_ok:
+            return
+        key = (int(round(x1)), int(round(w)), int(round(h)), ISLAND_SHAPE)
+        if key == self._rgn_key:
+            return
+        self._rgn_key = key
+        T.set_round_region(int(self.winId()), x1, 0, w, h, rad,
+                           notch=(ISLAND_SHAPE == "notch"), dpr=self.devicePixelRatioF())
+
+    def accent_ink(self):
+        """Sanatçı adı ve ilerleme çizgisinin rengi: albüm rengi varsa ondan, yoksa buz mavisi."""
+        if self.acc_a > 0.3:
+            return T.lighten_for_text(QColor(int(self.acc[0]), int(self.acc[1]), int(self.acc[2])))
+        return QColor(T.ICE)
+
+    def wave_geom(self):
+        """Müzik sayfasındaki ilerleme çizgisinin (içerik koordinatında) başı, sonu ve yüksekliği."""
+        x1 = (W - self.w) / 2
+        return x1 + 20, x1 + self.w - 20, 106.0
+
+    def draw_wave(self, p, frac, col, playing):
+        xa, xb, cy = self.wave_geom()
+        xp = xa + (xb - xa) * clamp01(frac)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        rest = QPen(QColor(255, 255, 255, 60), 2.0)
+        rest.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(rest)
+        if xb - xp > 4:
+            p.drawLine(QPointF(xp + 4, cy), QPointF(xb, cy))
+        if xp - xa > 1:
+            amp = 3.0 if playing else 1.0
+            ph = time.perf_counter() * 5.0 if playing else 0.0
+            wl = 14.0
+            path = QPainterPath()
+            x = xa
+            path.moveTo(x, cy + amp * math.sin(ph))
+            while x < xp:
+                x = min(xp, x + 1.5)
+                fade = clamp01((xp - x) / 10.0)                 # kola yaklaşırken düzleşir
+                path.lineTo(x, cy + amp * fade * math.sin((x - xa) / wl * 2 * math.pi - ph))
+            pen = QPen(col, 2.4)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            p.drawPath(path)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("white"))
+        p.drawRoundedRect(QRectF(xp - 1.5, cy - 7, 3, 14), 1.5, 1.5)
+
+    @staticmethod
+    def fmt_time(s):
+        s = int(max(0, s))
+        h, rem = divmod(s, 3600)
+        m, sec = divmod(rem, 60)
+        return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
+
+    def draw_music(self, p, x1, x2, h, info, wd, ws):
+        ax, ay = x1 + 20, 8
+        if self.art_big:
+            p.drawPixmap(QPointF(ax, ay), self.art_big)
+        else:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 26))
+            p.drawRoundedRect(QRectF(ax, ay, ART_B, ART_B), 14, 14)
+            T.draw_icon(p, "music", ax + ART_B / 2, ay + ART_B / 2, 26, T.INK_2, 1.8)
+        # kapağın köşesinde küçük müzik rozeti
+        b = 22
+        br = QRectF(ax + ART_B - b + 4, ay + ART_B - b + 4, b, b)
+        p.setPen(QPen(QColor(10, 16, 24, 150), 1.5))
+        p.setBrush(QColor(T.ICE_DEEP))
+        p.drawRoundedRect(br, 6.5, 6.5)
+        T.draw_icon(p, "music", br.center().x(), br.center().y(), 12, QColor("white"), 1.5)
+
+        tx = ax + ART_B + 18
+        tmax = x2 - 150 - tx
+        ink = self.accent_ink()
+        self.text(p, tx, 30, info["title"], self.f_title, "#ffffff", "w", tmax)
+        self.text(p, tx, 54, info["artist"], self.f_artist, ink, "w", tmax)
+        self.draw_controls(p, 42, x2, info["playing"], info["can_prev"], info["can_next"])
+
+        dur = info.get("dur") or 0.0
+        if dur > 0:
+            pos = self.media.live_pos()
+            self.draw_wave(p, pos / dur, ink, info["playing"])
+            xa, xb, cy = self.wave_geom()
+            self.text(p, xa, cy + 17, self.fmt_time(pos), self.f_time, T.INK_2, "w")
+            self.text(p, xb, cy + 17, "-" + self.fmt_time(dur - pos), self.f_time, T.INK_2, "e")
+        elif wd:
+            self.wx_line(p, x2 - 22, 110, wd, "", ws, self.f_weather_b, T.INK, 20, "e")
+
+    def draw_eq(self, p, cx, cy, playing):
+        """Küçük haldeki çalma göstergesi: üç ince çubuk (duraklatınca kısa ve soluk)."""
+        p.setPen(Qt.PenStyle.NoPen)
+        col = self.accent_ink() if playing else T.INK_3
+        p.setBrush(col)
+        t = time.time()
+        for i in range(3):
+            if playing:
+                hh = 5 + 7 * (0.5 + 0.5 * math.sin(t * 2.2 + i * 1.9))
+            else:
+                hh = 4
+            p.drawRoundedRect(QRectF(cx - 6 + i * 5, cy - hh / 2, 3, hh), 1.5, 1.5)
+
+    def draw_battery(self, p, x, cy, pct):
+        p.setPen(QPen(QColor(255, 255, 255, 220), 1.4))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(x, cy - 5.5, 16, 11), 3, 3)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, 220))
+        p.drawRoundedRect(QRectF(x + 16.8, cy - 2.2, 1.8, 4.4), 0.9, 0.9)
+        p.setBrush(T.OK)
+        fw = 12 * clamp01((pct or 50) / 100)
+        p.drawRoundedRect(QRectF(x + 2, cy - 3.5, fw, 7), 1.6, 1.6)
+
+    # --- sekme çubuğu: soldan sıralı ikonlar, sağda ayarlar ---
+
+    def gear_center(self):
+        return QPointF((W + self.w) / 2 - 28, 22)
 
     def draw_island(self, p):
         info = self.media.info
@@ -1886,39 +2112,28 @@ class Island(QWidget):
         x1 = (W - w) / 2
         x2 = x1 + w
         rad = min(h / 2, MAX_RAD)
+        rect = QRectF(x1, 0, w, h)
         path = QPainterPath()
-        self.build_shape(path, QRectF(x1, 0, w, h), rad)
+        self.build_shape(path, rect, rad)
+        self.sync_region(x1, w, h, rad)
 
-        # arka plan: önce şekil, sonra resmi şeklin içine al (SourceIn: kenarlar pürüzsüz kalır)
-        p.fillPath(path, QColor(0, 0, 0))
-        if self.bg_pm is not None:
-            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
-            p.drawPixmap(QPointF((W - BG_SIZE[0]) / 2, 0), self.bg_pm)
-            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        T.paint_glass(p, path, rect, GLASS_TINT, self._blur_ok)
 
-        # albüm kapağından gelen renk: soldan (kapak tarafı) sağa doğru azalan geçiş
+        # albüm kapağından gelen renk: kapak tarafından (sol) sağa doğru solar, camın içine karışır
         if self.acc_a > 0.02 and not self.notif_cur and info["title"]:
             c = QColor(int(self.acc[0]), int(self.acc[1]), int(self.acc[2]))
             g = QLinearGradient(x1, 0, x2, 0)
             c1, c2 = QColor(c), QColor(c)
-            c1.setAlphaF(clamp01(ACCENT_STRENGTH * self.acc_a))
-            c2.setAlphaF(clamp01(ACCENT_STRENGTH * 0.35 * self.acc_a))
+            c1.setAlphaF(clamp01(ACCENT_STRENGTH * 0.62 * self.acc_a))
+            c2.setAlphaF(clamp01(ACCENT_STRENGTH * 0.12 * self.acc_a))
             g.setColorAt(0, c1)
             g.setColorAt(1, c2)
             p.fillPath(path, QBrush(g))
 
-        # sıvı cam görünümü: üstten aşağı doğru solan yumuşak parlama
-        sheen = QLinearGradient(0, 0, 0, h)
-        sheen.setColorAt(0, QColor(255, 255, 255, 34))
-        sheen.setColorAt(0.35, QColor(255, 255, 255, 8))
-        sheen.setColorAt(1, QColor(255, 255, 255, 0))
-        p.fillPath(path, QBrush(sheen))
-
         charging_on = self.charging and not self.notif_cur
+        p.setClipPath(path)
         if charging_on:
             self.draw_charging_fx(p, x1, x2, w, h, rad)
-
-        p.setClipPath(path)
 
         now = datetime.now().strftime("%H:%M")
         ws = self.weather_short()
@@ -1936,8 +2151,12 @@ class Island(QWidget):
 
         if charging_on:
             bat = self.sysw.data.get("battery")
-            txt = "⚡ Şarj oluyor" + (f"  %{bat}" if bat is not None else "")
-            self.text(p, W / 2, h / 2, txt, self.f_charge, "#ffffff", "c")
+            txt = "Şarj oluyor" + (f"  %{bat}" if bat is not None else "")
+            fm = QFontMetrics(self.f_charge)
+            tw = fm.horizontalAdvance(txt) + 24
+            bx = W / 2 - tw / 2
+            self.draw_battery(p, bx, h / 2, bat)
+            self.text(p, bx + 24, h / 2, txt, self.f_charge, "#ffffff", "w")
             self.draw_border(p, path)
             return
 
@@ -1948,23 +2167,23 @@ class Island(QWidget):
         if small_a > 0:
             p.setOpacity(small_a)
             if info["title"]:
-                color = "#ffffff" if info["playing"] else "#999999"
+                color = QColor(255, 255, 255) if info["playing"] else T.INK_2
                 if self.art_small:
                     p.drawPixmap(QPointF(x1 + 6, (h - ART_S) / 2), self.art_small)
-                    tx = x1 + 6 + ART_S + 9
+                    tx = x1 + 6 + ART_S + 10
                 else:
-                    dot = QColor("#1ed760") if info["playing"] else QColor("#777777")
-                    p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(dot)
-                    p.drawEllipse(QPointF(x1 + 20, h / 2), 4, 4)
-                    tx = x1 + 32
+                    tx = x1 + 16
                 self.text(p, tx, h / 2, info["title"], self.f_small_title, color,
-                          "w", x2 - tx - 16)
+                          "w", x2 - tx - 44)
+                self.draw_eq(p, x2 - 24, h / 2, info["playing"])
             else:
                 if self.pomo_running:
                     rm = int(math.ceil(self.pomo_remaining()))
-                    self.text(p, W / 2, h / 2, f"⏱ {rm // 60:02d}:{rm % 60:02d}", self.f_time_s,
-                              "#ff8a7a" if self.pomo_mode == "focus" else "#6fe3bb", "c")
+                    col = QColor("#ff9b85") if self.pomo_mode == "focus" else T.OK
+                    txt = f"{rm // 60:02d}:{rm % 60:02d}"
+                    tw = QFontMetrics(self.f_time_s).horizontalAdvance(txt)
+                    T.draw_icon(p, "pomo", W / 2 - tw / 2 - 6, h / 2, 13, col, 1.5)
+                    self.text(p, W / 2 - tw / 2 + 6, h / 2, txt, self.f_time_s, col, "w")
                 else:
                     self.wx_line(p, W / 2, h / 2, wd, now, ws, self.f_time_s, "#ffffff", 20, "c")
             p.setOpacity(1)
@@ -1988,117 +2207,52 @@ class Island(QWidget):
             elif self.page == "vol":
                 self.draw_vol(p, x1, x2, h)
             elif info["title"]:
-                if self.art_big:
-                    p.drawPixmap(QPointF(x1 + 14, (h - ART_B) / 2), self.art_big)
-                tx = self.content_x()
-                self.text(p, tx, h * 0.27, info["title"], self.f_title, "#ffffff",
-                          "w", x2 - tx - 16)
-                self.text(p, tx, h * 0.48, info["artist"], self.f_artist, "#aaaaaa",
-                          "w", x2 - tx - 16)
-                self.draw_controls(p, tx, h * 0.77, info["playing"],
-                                   info["can_prev"], info["can_next"])
-                if wd:
-                    self.wx_line(p, x2 - 24, h * 0.77, wd, "", ws, self.f_weather_b,
-                                 "#dddddd", 22, "e")
+                self.draw_music(p, x1, x2, h, info, wd, ws)
             else:
-                self.text(p, W / 2, h * 0.27, now, self.f_clock, "#ffffff", "c")
+                self.text(p, W / 2, 34, now, self.f_clock, "#ffffff", "c")
                 if wd:
-                    self.wx_line(p, W / 2, h * 0.55, wd, "",
+                    self.wx_line(p, W / 2, 72, wd, "",
                                  f"{fmt_temp(wd['temp'])}°C · {wd['desc']}",
-                                 self.f_weather, "#dddddd", 26, "c")
+                                 self.f_weather, T.INK, 24, "c")
                 else:
-                    self.text(p, W / 2, h * 0.55, "Hava durumu yükleniyor…",
-                              self.f_artist, "#aaaaaa", "c")
+                    self.text(p, W / 2, 72, "Hava durumu yükleniyor…", self.f_artist, T.INK_2, "c")
                 st = self.notif_status_text()
                 if st:
-                    self.text(p, W / 2, h * 0.80, st, self.f_tiny, "#ff9999", "c")
+                    self.text(p, W / 2, 102, st, self.f_tiny, T.BAD, "c")
                 elif wd and wd.get("place"):
-                    self.text(p, W / 2, h * 0.80, wd["place"], self.f_tiny, "#aaaaaa", "c")
+                    self.text(p, W / 2, 102, wd["place"], self.f_tiny, T.INK_2, "c")
             p.restore()
             p.setOpacity(1)
 
         self.draw_border(p, path)
 
-    # --- LDedge tarzı sekme çubuğu ---
+    # --- sekme çubuğu ---
     def content_h(self):
         """Sekme çubuğunun altında kalan içerik alanının yüksekliği."""
         return max(self.h - TAB_H, 40)
 
     def tab_geom(self):
-        pitch = 36
-        cw = len(PAGES) * pitch + 10
-        return W / 2 - cw / 2, cw, pitch
+        x1 = (W - self.w) / 2
+        return x1 + 28, 0, 34
 
     def tab_center(self, i):
-        left, cw, pitch = self.tab_geom()
-        return QPointF(left + 5 + pitch * (i + 0.5), 24)
+        left, _, pitch = self.tab_geom()
+        return QPointF(left + pitch * i, 22)
 
     def draw_tabs(self, p):
-        left, cw, pitch = self.tab_geom()
-        p.setPen(QPen(QColor(255, 255, 255, 42), 1))
-        p.setBrush(QColor(255, 255, 255, 16))
-        p.drawRoundedRect(QRectF(left, 8, cw, 32), 16, 16)
         for i, name in enumerate(PAGES):
             c = self.tab_center(i)
             sel = (name == self.page)
-            if sel:                                   # seçili sekme: mavi parlayan halka
-                p.setPen(QPen(QColor(130, 195, 255, 235), 1.4))
-                p.setBrush(QColor(60, 140, 255, 85))
-                p.drawEllipse(c, 13, 13)
-            self.draw_tab_icon(p, name, c, sel)
+            if sel:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(255, 255, 255, 34))
+                p.drawRoundedRect(QRectF(c.x() - 14, c.y() - 12, 28, 24), 8, 8)
+            self.draw_tab_icon(p, "music" if (name == "main" and self.media.info["title"]) else name,
+                               c, sel)
+        T.draw_icon(p, "gear", self.gear_center().x(), self.gear_center().y(), 15, T.INK_3, 1.5)
 
     def draw_tab_icon(self, p, name, c, sel):
-        pen = QPen(QColor(255, 255, 255, 255 if sel else 175), 1.6)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        p.setPen(pen)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        x, y = c.x(), c.y()
-        if name == "main":                            # ev
-            roof = QPainterPath()
-            roof.moveTo(x - 7, y + 0.5)
-            roof.lineTo(x, y - 6.5)
-            roof.lineTo(x + 7, y + 0.5)
-            p.drawPath(roof)
-            body = QPainterPath()
-            body.moveTo(x - 5, y - 1.5)
-            body.lineTo(x - 5, y + 6)
-            body.lineTo(x + 5, y + 6)
-            body.lineTo(x + 5, y - 1.5)
-            p.drawPath(body)
-        elif name == "sys":                           # nabız çizgisi
-            line = QPainterPath()
-            pts = [(-8, 1), (-4, 1), (-2, -5), (1, 6), (3, -1), (8, -1)]
-            line.moveTo(x + pts[0][0], y + pts[0][1])
-            for dx, dy in pts[1:]:
-                line.lineTo(x + dx, y + dy)
-            p.drawPath(line)
-        elif name == "pomo":                          # zamanlayıcı
-            p.drawEllipse(QPointF(x, y + 1), 7, 7)
-            p.drawLine(QPointF(x, y + 1), QPointF(x, y - 3))
-            p.drawLine(QPointF(x, y + 1), QPointF(x + 3, y + 3))
-            p.drawLine(QPointF(x - 2.5, y - 8), QPointF(x + 2.5, y - 8))
-        elif name == "clip":                          # pano
-            p.drawRoundedRect(QRectF(x - 6, y - 6, 12, 14), 2.5, 2.5)
-            p.drawRoundedRect(QRectF(x - 3, y - 8, 6, 4), 1.5, 1.5)
-            p.drawLine(QPointF(x - 3, y), QPointF(x + 3, y))
-            p.drawLine(QPointF(x - 3, y + 4), QPointF(x + 1, y + 4))
-        elif name == "vol":                           # hoparlör
-            sp = QPainterPath()
-            sp.moveTo(x - 7, y - 2.5)
-            sp.lineTo(x - 4, y - 2.5)
-            sp.lineTo(x, y - 6)
-            sp.lineTo(x, y + 6)
-            sp.lineTo(x - 4, y + 2.5)
-            sp.lineTo(x - 7, y + 2.5)
-            sp.closeSubpath()
-            p.drawPath(sp)
-            p.drawArc(QRectF(x - 2, y - 3.5, 7, 7), -55 * 16, 110 * 16)
-            p.drawArc(QRectF(x - 2, y - 7, 14, 14), -55 * 16, 110 * 16)
-        else:                                         # uygulamalar: 2x2 kare
-            for dx in (-5.5, 1.0):
-                for dy in (-5.5, 1.0):
-                    p.drawRoundedRect(QRectF(x + dx, y + dy, 4.5, 4.5), 1.2, 1.2)
+        T.draw_icon(p, name, c.x(), c.y(), 15, T.INK if sel else T.INK_3, 1.55)
 
     # --- ek özellikler: sürükleme, otomatik gizleme, pomodoro, notlar, pano ---
     def init_extras(self):
@@ -2298,18 +2452,18 @@ class Island(QWidget):
 
     def pill(self, p, rect, label, strong):
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(255, 255, 255, 70 if strong else 28))
-        p.drawRoundedRect(rect, 12, 12)
+        p.setBrush(QColor(T.ICE) if strong else QColor(255, 255, 255, 30))
+        p.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
         self.text(p, rect.center().x(), rect.center().y(), label, mk_font(8.5, True),
-                  "#ffffff", "c")
+                  "#0b1a26" if strong else "#ffffff", "c")
 
     def draw_pomo(self, p, x1, x2, h):
         rem = self.pomo_remaining()
         total = float(self.pomo_len[self.pomo_mode])
         mm, ss = divmod(int(math.ceil(rem)), 60)
         focus = self.pomo_mode == "focus"
-        col = "#ff6b5e" if focus else "#4fd1a5"
-        self.text(p, x1 + 24, 16, "ODAK" if focus else "MOLA", self.f_sys_label, col, "w")
+        col = "#ff9b85" if focus else "#6fe3a8"
+        self.text(p, x1 + 24, 16, "Odak" if focus else "Mola", self.f_sys_label, col, "w")
         self.text(p, x1 + 24, 42, f"{mm:02d}:{ss:02d}", self.f_pomo, "#ffffff", "w")
         bar = QRectF(x1 + 24, 62, 154, 4)
         p.setPen(Qt.PenStyle.NoPen)
@@ -2325,9 +2479,9 @@ class Island(QWidget):
         self.pill(p, R["mode"], "Mola" if focus else "Odak", False)
 
         # hızlı notlar: tam metin, satırlara sarılmış, uzunsa fare tekerleğiyle kaydırılır
-        self.text(p, x1 + 196, 16, "NOTLAR", self.f_sys_label, "#999999", "w")
+        self.text(p, x1 + 196, 16, "Notlar", self.f_sys_label, T.INK_2, "w")
         if not self.notes:
-            self.text(p, x1 + 196, 44, "Henüz not yok", self.f_tiny, "#777777", "w")
+            self.text(p, x1 + 196, 44, "Henüz not yok", self.f_tiny, T.INK_3, "w")
         _, total_h, area_h = self.note_geom()
         area = self.note_area()
         p.save()
@@ -2361,7 +2515,7 @@ class Island(QWidget):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(255, 255, 255, 90))
             p.drawRoundedRect(QRectF(area.right() - 3, ty, 3, th), 1.5, 1.5)
-        self.text(p, x1 + 196, R["add"].center().y(), "+ Not ekle", self.f_n_body, "#7fb8ff", "w")
+        self.text(p, x1 + 196, R["add"].center().y(), "+ Not ekle", self.f_n_body, T.ICE, "w")
 
     def add_note_dialog(self):
         dlg = NoteDialog()
@@ -2408,19 +2562,21 @@ class Island(QWidget):
 
     def draw_clip(self, p, x1, x2, h):
         if not self.clips:
-            self.text(p, W / 2, h / 2 - 6, "Pano geçmişi boş", self.f_artist, "#aaaaaa", "c")
-            self.text(p, W / 2, h / 2 + 12, "Bir şey kopyalayınca burada görünür",
-                      self.f_tiny, "#777777", "c")
+            T.draw_icon(p, "clip", W / 2, h / 2 - 22, 18, T.INK_3, 1.5)
+            self.text(p, W / 2, h / 2 + 2, "Pano geçmişi boş", self.f_artist, T.INK_2, "c")
+            self.text(p, W / 2, h / 2 + 20, "Bir şey kopyalayınca burada görünür",
+                      self.f_tiny, T.INK_3, "c")
             return
         now = time.perf_counter()
         for i, t in enumerate(self.clips[:CLIP_ROWS]):
             r = QRectF(x1 + 20, 10 + i * 21, x2 - x1 - 40, 19)
             flash = (i == self._flash[0] and now < self._flash[1])
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(80, 200, 140, 90) if flash
-                       else QColor(255, 255, 255, 46 if i == self._hover_row else 16))
+            fc = QColor(T.OK)
+            fc.setAlpha(90)
+            p.setBrush(fc if flash else QColor(255, 255, 255, 40 if i == self._hover_row else 14))
             p.drawRoundedRect(r, 7, 7)
-            line = "Kopyalandı ✓" if flash else " ".join(t.split())
+            line = "Kopyalandı" if flash else " ".join(t.split())
             self.text(p, r.x() + 9, r.center().y(), line, self.f_n_body, "#ffffff", "w",
                       r.width() - 18)
 
@@ -2489,30 +2645,27 @@ class Island(QWidget):
         if not d.get("ok"):
             err = d.get("err")
             self.text(p, W / 2, h / 2, err or "Ses bilgisi alınıyor…", self.f_artist,
-                      "#ff9999" if err else "#aaaaaa", "c")
+                      T.BAD if err else T.INK_2, "c")
             return
         items = self.vol_items()
-        palette = ["#5ac8fa", "#4cd9b0", "#ff8fb1", "#ffd166", "#b794f6", "#7dd3fc"]
+        ink = self.accent_ink()
         for i, (cx, pill, lab) in enumerate(self.vol_rects(len(items))):
             it = items[i]
-            col = QColor("#8e8e93") if it["mute"] else QColor(palette[i % len(palette)])
+            col = QColor(255, 255, 255, 70) if it["mute"] else QColor(ink)
             path = QPainterPath()
             path.addRoundedRect(pill, 13, 13)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, 34))
+            p.setBrush(QColor(255, 255, 255, 28))
             p.drawPath(path)
             fh = pill.height() * clamp01(it["vol"])
             if fh > 0:
                 p.save()
                 p.setClipPath(path, Qt.ClipOperation.IntersectClip)
-                g = QLinearGradient(0, pill.top(), 0, pill.bottom())
-                g.setColorAt(0, QColor(col).lighter(125))
-                g.setColorAt(1, col)
-                p.fillRect(QRectF(pill.x(), pill.bottom() - fh, pill.width(), fh), QBrush(g))
+                p.fillRect(QRectF(pill.x(), pill.bottom() - fh, pill.width(), fh), col)
                 p.restore()
-            self.text(p, cx, 91, it["label"], self.f_sys_label, "#bbbbbb", "c", 48)
+            self.text(p, cx, 91, it["label"], self.f_sys_label, T.INK_2, "c", 48)
             if it["mute"]:
-                self.text(p, cx, 106, "Sessiz", self.f_tiny, "#888888", "c")
+                self.text(p, cx, 106, "Sessiz", self.f_tiny, T.INK_3, "c")
             else:
                 self.text(p, cx, 106, f"{int(round(it['vol'] * 100))}", self.f_sys_val, "#ffffff", "c")
 
@@ -2557,6 +2710,7 @@ class Island(QWidget):
         """ada_ayar.json içindeki ayarları uygular (ayarlar uygulaması bu dosyayı yazar)."""
         global NOTIF_SECONDS, DARKEN, ACCENT, ACCENT_STRENGTH, BG_FILE
         global AUTO_LOCATION, MANUAL_PLACE, PAGES, WEATHER_MINUTES, ISLAND_SHAPE
+        global GLASS_TINT, GLASS_BLUR
         d = load_json(PREFS_PATH, {})
         if not isinstance(d, dict):
             return
@@ -2578,6 +2732,12 @@ class Island(QWidget):
         if not self.pomo_running:
             self.pomo_left = float(self.pomo_len[self.pomo_mode])
         ACCENT_STRENGTH = num("accent_strength", ACCENT_STRENGTH, 0.1, 1.0)
+        GLASS_TINT = num("glass_tint", GLASS_TINT, 0.15, 0.95)
+        new_blur = bool(d.get("glass_blur", GLASS_BLUR))
+        if new_blur != GLASS_BLUR:
+            GLASS_BLUR = new_blur
+            if live:
+                self.apply_glass()
 
         new_dark = num("darken", DARKEN, 0.0, 0.9)
         new_bg = str(d.get("bg_file") or BG_FILE)
@@ -2638,17 +2798,7 @@ class Island(QWidget):
                 self.update()
 
     def open_settings(self):
-        exe = os.path.join(HERE, "ada_ayarlari.exe")
-        script = os.path.join(HERE, "ada_ayarlari.py")
-        try:
-            if os.path.exists(exe):
-                subprocess.Popen([exe], cwd=HERE)
-            else:
-                py = sys.executable
-                pw = py.replace("python.exe", "pythonw.exe")
-                subprocess.Popen([pw if os.path.exists(pw) else py, script], cwd=HERE)
-        except Exception as e:
-            print("Ayarlar açılamadı:", e)
+        T.launch("settings")
 
     def build_shape(self, path, rect, rad):
         """Kapsül: dört köşe yuvarlak. Çentik: üstü düz (ekrana yapışık), alt köşeler yuvarlak."""
@@ -2689,134 +2839,107 @@ class Island(QWidget):
         for i, sc in enumerate(self.shortcuts):
             r = self.app_rect(i)
             hot = (i == self._hover_app)
-            p.setBrush(QColor(255, 255, 255, 50 if hot else 20))
-            p.drawRoundedRect(r.adjusted(-5, -5, 5, 5), 9, 9)
+            p.setBrush(QColor(255, 255, 255, 44 if hot else 14))
+            p.drawRoundedRect(r.adjusted(-5, -5, 5, 5), 10, 10)
             base_op = p.opacity()
             if i == self._launch_i:                    # tıklandı: açılıyor
                 p.setOpacity(base_op * 0.4)
             p.drawPixmap(r.topLeft(), self.get_icon(sc["path"]))
             p.setOpacity(base_op)
-        if len(self.shortcuts) < MAX_APPS:           # kavisli kutu içinde artı
+        if len(self.shortcuts) < MAX_APPS:           # artı kutusu
             i = len(self.shortcuts)
             r = self.app_rect(i)
             hot = (i == self._hover_app)
-            p.setPen(QPen(QColor(255, 255, 255, 140 if hot else 80), 1.2))
-            p.setBrush(QColor(255, 255, 255, 40 if hot else 14))
-            p.drawRoundedRect(r.adjusted(-5, -5, 5, 5), 9, 9)
-            pen = QPen(QColor(255, 255, 255, 235 if hot else 190), 2)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen = QPen(QColor(255, 255, 255, 120 if hot else 60), 1.2)
+            pen.setStyle(Qt.PenStyle.DashLine)
             p.setPen(pen)
-            c, a = r.center(), 7
-            p.drawLine(QPointF(c.x() - a, c.y()), QPointF(c.x() + a, c.y()))
-            p.drawLine(QPointF(c.x(), c.y() - a), QPointF(c.x(), c.y() + a))
+            p.setBrush(QColor(255, 255, 255, 30 if hot else 0))
+            p.drawRoundedRect(r.adjusted(-5, -5, 5, 5), 10, 10)
+            T.draw_icon(p, "plus", r.center().x(), r.center().y(), 14,
+                        T.INK if hot else T.INK_2, 1.8)
+        if not self.shortcuts:
+            r = self.app_rect(0)
+            self.text(p, r.right() + 18, r.center().y() - 7, "Uygulama ekle",
+                      self.f_n_title, "#ffffff", "w")
+            self.text(p, r.right() + 18, r.center().y() + 10,
+                      "Artıya tıkla ya da bir programı buraya sürükle", self.f_tiny, T.INK_2, "w")
 
     def draw_sys(self, p, x1, x2, h):
         if not HAS_PSUTIL:
             self.text(p, W / 2, h / 2, "Sistem durumu için: pip install psutil",
-                      self.f_artist, "#ff9999", "c")
+                      self.f_artist, T.BAD, "c")
             return
         d = self.sysw.data
-        cw = 148
+        cw = 168
         c1 = x1 + 24
         c2 = x2 - 24 - cw
+        ink = QColor(T.ICE)
 
         def bar(cx, y, label, pct):
-            self.text(p, cx, y, label, self.f_sys_label, "#999999", "w")
-            self.text(p, cx + cw, y, f"{int(pct)}%", self.f_sys_val, "#ffffff", "e")
+            self.text(p, cx, y, label, self.f_sys_label, T.INK_2, "w")
+            self.text(p, cx + cw, y, f"%{int(pct)}", self.f_sys_val, "#ffffff", "e")
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, 40))
-            p.drawRoundedRect(QRectF(cx, y + 11, cw, 4), 2, 2)
+            p.setBrush(QColor(255, 255, 255, 34))
+            p.drawRoundedRect(QRectF(cx, y + 12, cw, 4), 2, 2)
             fw = clamp01(pct / 100) * cw
             if fw > 0:
-                hot = pct > 85
-                g = QLinearGradient(cx, 0, cx + cw, 0)
-                g.setColorAt(0, QColor("#ff9a3c") if hot else QColor("#00ff80"))
-                g.setColorAt(1, QColor("#ff3c3c") if hot else QColor("#80ff00"))
-                p.setBrush(QBrush(g))
-                p.drawRoundedRect(QRectF(cx, y + 11, fw, 4), 2, 2)
+                p.setBrush(T.BAD if pct > 95 else T.WARN if pct > 85 else ink)
+                p.drawRoundedRect(QRectF(cx, y + 12, fw, 4), 2, 2)
 
-        bar(c1, 22, "İŞLEMCİ", d["cpu"])
-        bar(c2, 22, "BELLEK (RAM)", d["ram"])
-        bar(c1, 62, "DİSK ETKİNLİĞİ" if d.get("disk_activity") else "DEPOLAMA", d["disk"])
-        self.text(p, c2, 62, "AĞ", self.f_sys_label, "#999999", "w")
-        self.text(p, c2, 80, f"↓ {fmt_bits(d['down'])}", self.f_sys_val, "#ffffff", "w")
-        self.text(p, c2, 96, f"↑ {fmt_bits(d['up'])}", self.f_sys_val, "#ffffff", "w")
+        bar(c1, 20, "İşlemci", d["cpu"])
+        bar(c2, 20, "Bellek", d["ram"])
+        bar(c1, 62, "Disk etkinliği" if d.get("disk_activity") else "Depolama", d["disk"])
+        self.text(p, c2, 62, "Ağ", self.f_sys_label, T.INK_2, "w")
+        self.text(p, c2, 82, f"↓ {fmt_bits(d['down'])}", self.f_sys_val, "#ffffff", "w")
+        self.text(p, c2 + cw / 2 + 6, 82, f"↑ {fmt_bits(d['up'])}", self.f_sys_val, "#ffffff", "w")
 
     def draw_charging_fx(self, p, x1, x2, w, h, rad):
-        """Şarj takılınca: adanın çevresinde parıltı ve iki yana uzanan ışınlar."""
-        op = math.sin(self.charge_phase * math.pi)
+        """Şarj takılınca: camın içinden soldan sağa geçen yumuşak yeşil ışık (ada dışına taşmaz)."""
+        t = self.charge_phase
+        op = math.sin(t * math.pi)
         if op <= 0.01:
             return
-        p.save()
-        cy = h / 2
-        m = 4 * op
-        for i in range(5):
-            col = QColor(0, 255, 255) if i % 2 == 0 else QColor(140, 0, 255)
-            col.setAlpha(int(70 * op / (i + 1)))
-            pen = QPen(col, 8 + i * 5)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            p.setPen(pen)
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            gp = QPainterPath()
-            gp.addRoundedRect(QRectF(x1 - m, -m, w + 2 * m, h + 2 * m), rad + m, rad + m)
-            p.drawPath(gp)
-        beam = max(1.0, (x1 - 8) * op)
-        for sign, edge in ((1, x2), (-1, x1)):
-            for i in range(3):
-                alpha = int(180 * op / (i + 1))
-                g = QLinearGradient(edge, cy, edge + sign * beam, cy)
-                g.setColorAt(0.0, QColor(255, 255, 255, alpha))
-                g.setColorAt(0.1, QColor(0, 240, 255, alpha))
-                g.setColorAt(0.5, QColor(160, 0, 255, alpha // 2))
-                g.setColorAt(1.0, QColor(0, 0, 0, 0))
-                pen = QPen(QBrush(g), 4 - i)
-                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                p.setPen(pen)
-                p.drawLine(QPointF(edge, cy), QPointF(edge + sign * beam, cy))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(255, 255, 255, int(255 * op)))
-        p.drawEllipse(QPointF(x2, cy), 4, 3)
-        p.drawEllipse(QPointF(x1, cy), 4, 3)
-        p.restore()
+        cx = x1 + w * t
+        g = QLinearGradient(cx - w * 0.6, 0, cx + w * 0.2, 0)
+        c = QColor(T.OK)
+        c0 = QColor(c)
+        c0.setAlpha(0)
+        c1 = QColor(c)
+        c1.setAlpha(int(110 * op))
+        g.setColorAt(0.0, c0)
+        g.setColorAt(0.8, c1)
+        g.setColorAt(1.0, c0)
+        p.fillRect(QRectF(x1, 0, w, h), QBrush(g))
 
     def draw_border(self, p, path):
         p.setClipping(False)
-        g = QLinearGradient(0, 0, 0, self.h)
-        g.setColorAt(0, QColor(255, 255, 255, 95))
-        g.setColorAt(0.5, QColor(255, 255, 255, 28))
-        g.setColorAt(1, QColor(255, 255, 255, 55))
-        p.setPen(QPen(QBrush(g), 1.2))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawPath(path)
+        T.paint_glass_edge(p, path, QRectF(0, 0, W, self.h))
 
     def draw_notification(self, p, x1, x2, h):
         n = self.notif_cur
         app = n["app"] or "Bildirim"
-        colors = ["#e74c3c", "#3498db", "#2ecc71", "#f39c12", "#9b59b6", "#1abc9c"]
-        col = QColor(colors[sum(map(ord, app)) % len(colors)])
         cy = h / 2
         ic = NOTIF_ICON
-        ix, iy = x1 + 10, cy - ic / 2
+        ix, iy = x1 + 14, cy - ic / 2
         if self.notif_photo:                      # profil fotoğrafı + köşede küçük logo
             p.drawPixmap(QPointF(ix, iy), self.notif_photo)
             if self.notif_logo:
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(18, 18, 20))
+                p.setBrush(QColor(18, 22, 30))
                 p.drawRoundedRect(QRectF(ix + ic - 19.5, iy + ic - 19.5, 23, 23), 7, 7)
                 p.drawPixmap(QPointF(ix + ic - 18, iy + ic - 18), self.notif_logo)
         elif self.notif_logo:                     # sadece uygulama logosu
             p.drawPixmap(QPointF(ix, iy), self.notif_logo)
-        else:                                     # hiçbiri yoksa harfli renkli daire
+        else:                                     # hiçbiri yoksa harfli buz mavisi kare
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(col)
-            p.drawEllipse(QPointF(ix + ic / 2, cy), ic / 2, ic / 2)
+            p.setBrush(QColor(T.ICE_DEEP))
+            p.drawRoundedRect(QRectF(ix, iy, ic, ic), 13, 13)
             self.text(p, ix + ic / 2, cy, app[:1].upper(), self.f_letter, "#ffffff", "c")
-        tx = x1 + 10 + ic + 12
-        mw = x2 - 14 - tx
-        self.text(p, tx, h * 0.24, app, self.f_n_app, "#bbbbbb", "w", mw)
+        tx = ix + ic + 14
+        mw = x2 - 18 - tx
+        self.text(p, tx, h * 0.25, app, self.f_n_app, T.INK_2, "w", mw)
         self.text(p, tx, h * 0.50, n["title"], self.f_n_title, "#ffffff", "w", mw)
-        self.text(p, tx, h * 0.77, n["body"], self.f_n_body, "#dddddd", "w", mw)
+        self.text(p, tx, h * 0.75, n["body"], self.f_n_body, QColor(255, 255, 255, 210), "w", mw)
 
     # --- fare ---
     def mousePressEvent(self, e):
@@ -2918,8 +3041,11 @@ class Island(QWidget):
         info = self.media.info
         x, y = e.position().x(), e.position().y()
         if self.expanded and self.h > 60 and y < TAB_H:
+            if abs(x - self.gear_center().x()) <= 16:   # sağdaki dişli: ayarlar
+                self.open_settings()
+                return
             for i, name in enumerate(PAGES):       # üstteki sekmelere tıkla
-                if abs(x - self.tab_center(i).x()) <= 17:
+                if abs(x - self.tab_center(i).x()) <= 16:
                     self.set_page(name)
                     break
             return
@@ -2935,11 +3061,17 @@ class Island(QWidget):
             return
         if not (self.expanded and self.h > 60 and info["title"] and self.page == "main"):
             return
-        if abs((y - TAB_H) - self.content_h() * 0.77) > 18:
+        cy = y - TAB_H
+        xa, xb, wy = self.wave_geom()
+        if info.get("dur") and info.get("can_seek") and abs(cy - wy) <= 10 and xa - 6 <= x <= xb + 6:
+            self.media.seek(clamp01((x - xa) / (xb - xa)) * info["dur"])   # çizgiye tıkla: sar
+            self.update()
             return
-        tx = self.content_x()
-        for dx, name in ((20, "prev"), (70, "toggle"), (120, "next")):
-            if abs(x - (tx + dx)) <= 22:
+        if abs(cy - 42) > 20:
+            return
+        x2 = (W + self.w) / 2
+        for cx, name in ((x2 - 124, "prev"), (x2 - 77, "toggle"), (x2 - 30, "next")):
+            if abs(x - cx) <= 22:
                 if (name == "prev" and not info["can_prev"]) or \
                         (name == "next" and not info["can_next"]):
                     return          # bu video/uygulama o komutu sunmuyor
@@ -3039,6 +3171,26 @@ class Island(QWidget):
         if sig != self._media_sig:
             self._media_sig = sig
             self.update()
+        # müzik sayfası açıkken dalgalı ilerleme çizgisi akar; küçük haldeki çubuklar yavaşça oynar
+        if info["title"] and info["playing"] and not self.notif_cur and self.isVisible():
+            if self.expanded and self.page == "main" and self.h > 60:
+                if now - getattr(self, "_wave_t", 0.0) > 0.05:     # dalga ~20 kare/sn
+                    self._wave_t = now
+                    self.update()
+            elif not self.expanded and now - getattr(self, "_eq_t", 0.0) > 0.25:
+                self._eq_t = now
+                self.update()
+        big = self.expanded and self.h > 60
+        vol_on = big and self.page == "vol"
+        sys_on = big and self.page == "sys"
+        if vol_on != self.vol.active:
+            self.vol.active = vol_on
+            if vol_on:
+                self.vol.wake.set()
+        if sys_on != self.sysw.active:
+            self.sysw.active = sys_on
+            if sys_on:
+                self.sysw.wake.set()
 
         try:
             self.sysw.charge_events.get_nowait()
@@ -3102,6 +3254,13 @@ class Island(QWidget):
         if hr != self._hover_row:
             self._hover_row = hr
             self.update()
+
+        # boştayken (küçük, hareketsiz) daha seyrek uyan; fare gelince hemen hızlan
+        busy = (self.expanded or self.notif_cur or self.charging
+                or (self.tw, self.th) != (round(self.w), round(self.h)))
+        iv = 30 if busy else 60
+        if self.poll_timer.interval() != iv:
+            self.poll_timer.setInterval(iv)
 
 
 if __name__ == "__main__":

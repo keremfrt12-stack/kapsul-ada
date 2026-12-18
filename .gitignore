@@ -29,3 +29,13 @@ ikon_onizleme.png
 # Arka plan resmi: telif sorunu olmasın diye repoya konmuyor.
 # Kendi resmini "kapsul.jpg" adıyla ya da Ayarlar > Görünüm'den seçebilirsin.
 kapsul.jpg
+
+# Çalışırken oluşan dosyalar
+*.log
+*.eski
+ada_durum.json
+gorev_sabit.json
+
+# Derleme çıktıları (exe GitHub Releases'e zip olarak konur)
+build_tmp/
+uygulama/

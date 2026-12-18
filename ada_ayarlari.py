@@ -17,23 +17,23 @@ import shutil
 import subprocess
 import sys
 
-from PyQt6.QtCore import (QEasingCurve, QPropertyAnimation, QRectF, Qt, QTimer, pyqtProperty,
-                          pyqtSignal)
+from PyQt6.QtCore import (QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer,
+                          pyqtProperty, pyqtSignal)
 from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPixmap
 from PyQt6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication, QButtonGroup,
                              QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea, QSlider,
                              QStackedWidget, QVBoxLayout, QWidget)
 
+import ada_tema as T
+
 try:
     import psutil
 except Exception:
     psutil = None
 
-if getattr(sys, "frozen", False):
-    HERE = os.path.dirname(sys.executable)
-else:
-    HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = T.app_dir()
+STATUS_PATH = os.path.join(HERE, "ada_durum.json")   # çalışan Dinamik Ada'nın durumu
 
 PREFS_PATH = os.path.join(HERE, "ada_ayar.json")
 NOTES_PATH = os.path.join(HERE, "notlar.json")
@@ -46,90 +46,92 @@ ALL_TABS = [("main", "Ana sayfa (saat, hava, müzik)"), ("sys", "Sistem durumu")
             ("apps", "Uygulamalar"), ("pomo", "Pomodoro ve notlar"),
             ("clip", "Pano geçmişi"), ("vol", "Ses karıştırıcı")]
 
-# kenar çubuğu: (simge, ad)
-NAV = [("⚙️", "Genel"), ("⏳", "Pomodoro"), ("📝", "Notlar"), ("🖌️", "Görünüm"),
-       ("⛅", "Hava durumu"), ("📑", "Sekmeler")]
+TASKBAR_SCRIPT = os.path.join(HERE, "gorev_cubugu.py")
 
-ACCENT_A = "#7c5cff"                 # mor
-ACCENT_B = "#d6336c"                 # kırmızımsı pembe (adanın renkleriyle uyumlu)
+# kenar çubuğu: (ikon, ad)
+NAV = [("gear", "Genel"), ("pomo", "Pomodoro"), ("notes", "Notlar"), ("look", "Görünüm"),
+       ("weather", "Hava durumu"), ("tabs", "Sekmeler"), ("taskbar", "Görev çubuğu")]
+
+ACCENT_A = T.ACCENT_DEEP_HEX         # açık anahtar, seçili şekil
+ACCENT_B = T.ACCENT_HEX              # buz mavisi vurgu
 
 STYLE = """
-QWidget { color: #f2f2f7; font-size: 13px; }
-QWidget#root { background: #121215; }
-QFrame#sidebar { background: #0d0d10; border-right: 1px solid #1f1f25; }
+QWidget { color: #ffffff; font-size: 13px; }
+QWidget#root { background: %(ROOT)s; }
+QFrame#sidebar { background: rgba(0, 0, 0, 38); border-right: 1px solid rgba(255, 255, 255, 16); }
 QLabel { background: transparent; }
-QLabel#brand { font-size: 17px; font-weight: 700; }
-QLabel#h1 { font-size: 24px; font-weight: 700; }
-QLabel#section { color: #8b8b96; font-size: 11px; font-weight: 700; }
-QLabel#hint { color: #8b8b96; font-size: 12px; }
+QLabel#brand { font-size: 16px; font-weight: 600; }
+QLabel#h1 { font-size: 26px; font-weight: 600; }
+QLabel#section { color: rgba(255, 255, 255, 150); font-size: 12px; font-weight: 600; }
+QLabel#hint { color: rgba(255, 255, 255, 158); font-size: 12px; }
 QLabel#rowtitle { font-size: 13.5px; font-weight: 600; }
-QLabel#pill { background: #17171c; border: 1px solid #26262d; border-radius: 12px;
-              padding: 7px 12px; color: #c7c7d1; }
-QLabel#status { color: #8b8b96; font-size: 12px; }
-QLabel#value { color: #c7c7d1; font-weight: 600; }
+QLabel#pill { background: rgba(255, 255, 255, 14); border: 1px solid rgba(255, 255, 255, 22);
+              border-radius: 10px; padding: 7px 12px; color: rgba(255, 255, 255, 200); }
+QLabel#status { color: rgba(255, 255, 255, 150); font-size: 12px; }
+QLabel#value { color: #ffffff; font-weight: 600; }
 
-QFrame#card { background: #1a1a1f; border: 1px solid #26262d; border-radius: 14px; }
-QFrame#divider { background: #26262d; border: none; }
+QFrame#card { background: rgba(255, 255, 255, 14); border: 1px solid rgba(255, 255, 255, 22);
+              border-radius: 12px; }
+QFrame#divider { background: rgba(255, 255, 255, 18); border: none; }
 
-QPushButton { background: #24242a; border: 1px solid #30303a; border-radius: 10px;
-              padding: 8px 16px; font-weight: 600; }
-QPushButton:hover { background: #2c2c34; }
-QPushButton:pressed { background: #202026; }
-QPushButton:disabled { color: #5f5f6a; background: #1b1b20; border-color: #26262d; }
-QPushButton#primary { border: none; color: #ffffff;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7c5cff, stop:1 #d6336c); }
-QPushButton#primary:hover {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #8f73ff, stop:1 #e24a80); }
-QPushButton#primary:disabled { background: #2a2a32; color: #6a6a75; }
-QPushButton#danger { color: #ff6b81; }
-QPushButton#danger:hover { background: #3a1f27; border-color: #5a2a36; }
-QPushButton#danger:disabled { color: #5f5f6a; }
+QPushButton { background: rgba(255, 255, 255, 22); border: 1px solid rgba(255, 255, 255, 26);
+              border-radius: 8px; padding: 7px 16px; font-weight: 600; }
+QPushButton:hover { background: rgba(255, 255, 255, 34); }
+QPushButton:pressed { background: rgba(255, 255, 255, 16); }
+QPushButton:focus { border: 1px solid #8fd3ff; }
+QPushButton:disabled { color: rgba(255, 255, 255, 80); background: rgba(255, 255, 255, 8);
+                       border-color: rgba(255, 255, 255, 14); }
+QPushButton#primary { border: none; color: #0b1a26; background: #8fd3ff; }
+QPushButton#primary:hover { background: #a9ddff; }
+QPushButton#primary:disabled { background: rgba(143, 211, 255, 40); color: rgba(255, 255, 255, 90); }
+QPushButton#danger { color: #ff9a9a; }
+QPushButton#danger:hover { background: rgba(255, 110, 110, 40); border-color: rgba(255, 120, 120, 70); }
+QPushButton#danger:disabled { color: rgba(255, 255, 255, 80); }
 
-QPushButton#nav { background: transparent; border: none; border-radius: 10px;
-                  padding: 11px 14px; text-align: left; color: #a1a1aa; font-weight: 500; }
-QPushButton#nav:hover { background: #17171c; color: #ffffff; }
-QPushButton#nav:checked { color: #ffffff; font-weight: 600;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                                stop:0 rgba(124, 92, 255, 80), stop:1 rgba(214, 51, 108, 45)); }
+QPushButton#nav { background: transparent; border: none; border-radius: 8px;
+                  padding: 9px 12px; text-align: left; color: rgba(255, 255, 255, 170); font-weight: 500; }
+QPushButton#nav:hover { background: rgba(255, 255, 255, 16); color: #ffffff; }
+QPushButton#nav:checked { color: #ffffff; font-weight: 600; background: rgba(255, 255, 255, 26); }
 
-QPushButton#step { padding: 0; font-size: 18px; font-weight: 500; border-radius: 10px; }
-QLabel#stepval { background: #141418; border: 1px solid #2a2a31; border-radius: 10px;
-                 font-weight: 600; }
+QPushButton#step { padding: 0; font-size: 17px; font-weight: 500; border-radius: 8px; }
+QLabel#stepval { background: rgba(0, 0, 0, 40); border: 1px solid rgba(255, 255, 255, 22);
+                 border-radius: 8px; font-weight: 600; }
 
-QPushButton#segL, QPushButton#segR { background: #141418; border: 1px solid #2a2a31;
-                 padding: 8px 20px; color: #a1a1aa; }
+QPushButton#segL, QPushButton#segR { background: rgba(0, 0, 0, 40); border: 1px solid rgba(255, 255, 255, 22);
+                 padding: 7px 20px; color: rgba(255, 255, 255, 170); }
 QPushButton#segL { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 QPushButton#segR { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; }
-QPushButton#segL:checked, QPushButton#segR:checked { color: #ffffff; border: none;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7c5cff, stop:1 #d6336c); }
+QPushButton#segL:checked, QPushButton#segR:checked { color: #0b1a26; border-color: #8fd3ff;
+    background: #8fd3ff; }
 
-QLineEdit, QPlainTextEdit, QListWidget { background: #141418; border: 1px solid #2a2a31;
-              border-radius: 10px; padding: 8px 10px; selection-background-color: #5b46c9; }
-QLineEdit:focus, QPlainTextEdit:focus { border: 1px solid #7c5cff; }
-QLineEdit:disabled { color: #5f5f6a; background: #17171b; }
+QLineEdit, QPlainTextEdit, QListWidget { background: rgba(0, 0, 0, 46); border: 1px solid rgba(255, 255, 255, 24);
+              border-radius: 8px; padding: 8px 10px; selection-background-color: rgba(143, 211, 255, 90); }
+QLineEdit:focus, QPlainTextEdit:focus { border: 1px solid #8fd3ff; }
+QLineEdit:disabled { color: rgba(255, 255, 255, 80); background: rgba(0, 0, 0, 20); }
 QListWidget { padding: 6px; outline: 0; }
-QListWidget::item { padding: 9px 10px; border-radius: 8px; color: #d0d0da; }
-QListWidget::item:hover { background: #1f1f26; }
-QListWidget::item:selected { color: #ffffff;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                                stop:0 rgba(124, 92, 255, 90), stop:1 rgba(214, 51, 108, 50)); }
-QListWidget::indicator { width: 18px; height: 18px; border-radius: 6px;
-                         border: 1px solid #4a4a55; background: #1b1b20; }
-QListWidget::indicator:checked { background: #7c5cff; border: 1px solid #7c5cff; }
-QListWidget::indicator:disabled { background: #3a3a44; border: 1px solid #3a3a44; }
+QListWidget::item { padding: 9px 10px; border-radius: 6px; color: rgba(255, 255, 255, 220); }
+QListWidget::item:hover { background: rgba(255, 255, 255, 16); }
+QListWidget::item:selected { color: #ffffff; background: rgba(143, 211, 255, 46); }
+QListWidget::indicator { width: 18px; height: 18px; border-radius: 5px;
+                         border: 1px solid rgba(255, 255, 255, 90); background: rgba(0, 0, 0, 40); }
+QListWidget::indicator:checked { background: #3fa9f5; border: 1px solid #3fa9f5; }
+QListWidget::indicator:disabled { background: rgba(255, 255, 255, 40); border: 1px solid rgba(255, 255, 255, 40); }
 
-QSlider::groove:horizontal { height: 6px; background: #2c2c34; border-radius: 3px; }
-QSlider::sub-page:horizontal { border-radius: 3px;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7c5cff, stop:1 #d6336c); }
-QSlider::handle:horizontal { background: #ffffff; width: 18px; height: 18px;
-                             margin: -6px 0; border-radius: 9px; }
+QSlider::groove:horizontal { height: 4px; background: rgba(255, 255, 255, 40); border-radius: 2px; }
+QSlider::sub-page:horizontal { border-radius: 2px; background: #8fd3ff; }
+QSlider::handle:horizontal { background: #ffffff; width: 16px; height: 16px;
+                             margin: -6px 0; border-radius: 8px; }
 
 QScrollArea { background: transparent; border: none; }
+QScrollArea > QWidget > QWidget { background: transparent; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
-QScrollBar::handle:vertical { background: #34343c; border-radius: 4px; min-height: 30px; }
-QScrollBar::handle:vertical:hover { background: #4a4a55; }
+QScrollBar::handle:vertical { background: rgba(255, 255, 255, 50); border-radius: 4px; min-height: 30px; }
+QScrollBar::handle:vertical:hover { background: rgba(255, 255, 255, 80); }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QMenu { background: #1b212b; border: 1px solid rgba(255, 255, 255, 30); padding: 4px; }
+QMenu::item { padding: 6px 18px; border-radius: 4px; }
+QMenu::item:selected { background: rgba(143, 211, 255, 50); }
 """
 
 
@@ -177,7 +179,25 @@ def python_exe():
     return shutil.which("pythonw") or shutil.which("python") or "python"
 
 
-def island_pids():
+def app_status():
+    """Çalışan Dinamik Ada (ada + görev çubuğu tek süreç) varsa durum dosyası, yoksa None."""
+    try:
+        with open(STATUS_PATH, encoding="utf-8") as f:
+            st = json.load(f)
+        pid = int(st.get("pid", 0))
+    except Exception:
+        return None
+    if psutil is not None:
+        try:
+            if not psutil.pid_exists(pid) or pid == os.getpid():
+                return None
+        except Exception:
+            return None
+    return st
+
+
+def legacy_pids(name):
+    """Eski düzende ayrı çalışan island_qt.py / gorev_cubugu.py süreçleri."""
     out = []
     if psutil is None:
         return out
@@ -185,11 +205,43 @@ def island_pids():
     for p in psutil.process_iter(["pid", "cmdline"]):
         try:
             cmd = p.info.get("cmdline") or []
-            if p.info["pid"] != me and any("island_qt" in c for c in cmd):
+            if p.info["pid"] != me and any(name in c for c in cmd):
                 out.append(p.info["pid"])
         except Exception:
             pass
     return out
+
+
+def island_pids():
+    st = app_status()
+    return ([int(st["pid"])] if st else []) + legacy_pids("island_qt")
+
+
+def show_native_taskbar():
+    """Uygulama zorla kapatıldıysa Windows görev çubuğunu geri getir."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        orig = load_json(PREFS_PATH, {}).get("native_tb_state")
+        if isinstance(orig, int):                    # asıl "otomatik gizle" ayarını geri yükle
+            class ABD(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND),
+                            ("uCallbackMessage", wintypes.UINT), ("uEdge", wintypes.UINT),
+                            ("rc", wintypes.RECT), ("lParam", wintypes.LPARAM)]
+            abd = ABD()
+            abd.cbSize = ctypes.sizeof(abd)
+            abd.hWnd = u.FindWindowW("Shell_TrayWnd", None)
+            abd.lParam = orig
+            ctypes.windll.shell32.SHAppBarMessage(10, ctypes.byref(abd))
+            update_prefs(native_tb_state=None)
+        for cls in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+            h = u.FindWindowW(cls, None)
+            while h:
+                u.ShowWindow(h, 5)
+                h = u.FindWindowExW(None, h, cls, None) if cls != "Shell_TrayWnd" else 0
+    except Exception:
+        pass
 
 
 def count_words(text):
@@ -247,10 +299,11 @@ class Toggle(QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
-        off, on, t = QColor("#3a3a42"), QColor(ACCENT_A), self._k
+        off, on, t = QColor(255, 255, 255, 46), QColor(ACCENT_A), self._k
         col = QColor(int(off.red() + (on.red() - off.red()) * t),
                      int(off.green() + (on.green() - off.green()) * t),
-                     int(off.blue() + (on.blue() - off.blue()) * t))
+                     int(off.blue() + (on.blue() - off.blue()) * t),
+                     int(off.alpha() + (on.alpha() - off.alpha()) * t))
         if not self.isEnabled():
             col.setAlpha(110)
         p.setPen(Qt.PenStyle.NoPen)
@@ -381,19 +434,20 @@ class ShapeChoice(QAbstractButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
         sel = self.isChecked()
-        p.setPen(QPen(QColor(ACCENT_A) if sel else QColor("#2a2a31"), 2 if sel else 1))
-        p.setBrush(QColor("#17171c"))
+        p.setPen(QPen(QColor(ACCENT_B) if sel else QColor(255, 255, 255, 34), 2 if sel else 1))
+        p.setBrush(QColor(0, 0, 0, 40))
         p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 12, 12)
         screen = QRectF(14, 12, w - 28, 44)                      # küçük ekran
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#25252d"))
+        g0 = QLinearGradient(0, screen.top(), 0, screen.bottom())
+        g0.setColorAt(0, QColor("#4f86b8"))
+        g0.setColorAt(1, QColor("#2b4a6b"))
+        p.setBrush(QBrush(g0))
         p.drawRoundedRect(screen, 6, 6)
         iw, ih = 58, 15
         ix = (w - iw) / 2
-        g = QLinearGradient(ix, 0, ix + iw, 0)
-        g.setColorAt(0, QColor("#6d4aff"))
-        g.setColorAt(1, QColor("#d6336c"))
-        p.setBrush(QBrush(g))
+        p.setPen(QPen(QColor(255, 255, 255, 90), 1))
+        p.setBrush(QColor(14, 20, 30, 150))
         if self.kind == "capsule":
             p.drawRoundedRect(QRectF(ix, screen.y() + 7, iw, ih), ih / 2, ih / 2)
         else:
@@ -408,7 +462,7 @@ class ShapeChoice(QAbstractButton):
             path.arcTo(QRectF(x, y + ih - 2 * r, 2 * r, 2 * r), 270, -90)
             path.closeSubpath()
             p.drawPath(path)
-        p.setPen(QColor("#ffffff") if sel else QColor("#9a9aa5"))
+        p.setPen(QColor("#ffffff") if sel else QColor(255, 255, 255, 150))
         p.drawText(QRectF(0, h - 30, w, 24), Qt.AlignmentFlag.AlignCenter, self.label)
 
 
@@ -418,9 +472,13 @@ class Ayarlar(QWidget):
         self.setObjectName("root")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setWindowTitle("Dinamik Ada Ayarları")
-        self.resize(960, 660)
-        self.setMinimumSize(820, 560)
-        self.setStyleSheet(STYLE)
+        self.resize(980, 680)
+        self.setMinimumSize(840, 580)
+        # Windows 11 (22H2+): pencerenin arkası akrilik cam; değilse koyu düz zemin
+        self.glass = T.IS_WIN and T.win_build() >= 22621
+        if self.glass:
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setStyleSheet(STYLE % {"ROOT": "rgba(14, 20, 30, 120)" if self.glass else "#141922"})
         self.loading = True
         self.prefs = load_json(PREFS_PATH, {})
         if not isinstance(self.prefs, dict):
@@ -430,8 +488,6 @@ class Ayarlar(QWidget):
             self.notes = []
         self._notes_mtime = file_mtime(NOTES_PATH)
         self._notes_dirty = False
-        self.bg_file = self.prefs.get("bg_file") or DEFAULT_BG
-        self._bg_base = None
 
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -456,6 +512,7 @@ class Ayarlar(QWidget):
         self.build_look()
         self.build_weather()
         self.build_tabs()
+        self.build_taskbar()
 
         self.default_status = "Değişiklikler otomatik kaydedilir. Ada açıksa 1-2 saniyede uygulanır."
         self.status.setText(self.default_status)
@@ -475,6 +532,7 @@ class Ayarlar(QWidget):
         self.island_timer.timeout.connect(self.refresh_island_state)
         self.island_timer.start(2000)
         self.refresh_island_state()
+        self.island_timer.timeout.connect(self.refresh_taskbar_state)
         self.loading = False
 
     # ----- iskelet -----
@@ -485,18 +543,29 @@ class Ayarlar(QWidget):
         lay = QVBoxLayout(bar)
         lay.setContentsMargins(14, 24, 14, 16)
         lay.setSpacing(4)
-        brand = QLabel(f"<span style='color:#a78bfa'>●</span>&nbsp;&nbsp;Dinamik Ada")
+        mark = QLabel()
+        mark.setPixmap(self.brand_mark())
+        brand = QLabel("Dinamik Ada")
         brand.setObjectName("brand")
         sub = QLabel("Ayarlar")
         sub.setObjectName("hint")
-        sub.setContentsMargins(24, 0, 0, 0)
-        lay.addWidget(brand)
-        lay.addWidget(sub)
-        lay.addSpacing(18)
+        top = QHBoxLayout()
+        top.setContentsMargins(8, 0, 0, 0)
+        top.setSpacing(10)
+        top.addWidget(mark)
+        tl = QVBoxLayout()
+        tl.setSpacing(0)
+        tl.addWidget(brand)
+        tl.addWidget(sub)
+        top.addLayout(tl, 1)
+        lay.addLayout(top)
+        lay.addSpacing(22)
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         for i, (ic, name) in enumerate(NAV):
-            b = QPushButton(f"{ic}     {name}")
+            b = QPushButton(f"  {name}")
+            b.setIcon(T.make_icon(ic, 18))
+            b.setIconSize(QSize(18, 18))
             b.setObjectName("nav")
             b.setCheckable(True)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -509,6 +578,37 @@ class Ayarlar(QWidget):
         self.pill.setObjectName("pill")
         lay.addWidget(self.pill)
         return bar
+
+    @staticmethod
+    def brand_mark():
+        """Küçük cam ada: marka işareti."""
+        dpr = 2.0
+        pm = QPixmap(int(34 * dpr), int(20 * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(1, 3, 32, 14)
+        path = QPainterPath()
+        path.addRoundedRect(r, 7, 7)
+        p.fillPath(path, QColor(14, 20, 30, 200))
+        p.setPen(QPen(QColor(255, 255, 255, 110), 1))
+        p.drawPath(path)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(ACCENT_B))
+        p.drawEllipse(QPointF(9, 10), 3, 3)
+        p.setBrush(QColor(255, 255, 255, 200))
+        p.drawRoundedRect(QRectF(15, 8.5, 13, 3), 1.5, 1.5)
+        p.end()
+        return pm
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not getattr(self, "_backdrop_done", False):
+            self._backdrop_done = True
+            ok = T.enable_window_backdrop(self)
+            if self.glass and not ok:          # akrilik açılamadı: düz koyu zemine dön
+                self.setStyleSheet(STYLE % {"ROOT": "#141922"})
 
     def new_page(self, title, subtitle=""):
         """Kaydırılabilir bir sayfa ekler, içerik düzenini (layout) döndürür."""
@@ -568,8 +668,7 @@ class Ayarlar(QWidget):
             "pomo_focus_min": self.sp_focus.value(),
             "pomo_break_min": self.sp_break.value(),
             "pomo_sound": self.cb_sound.isChecked(),
-            "bg_file": self.bg_file,
-            "darken": self.sl_dark.value() / 100.0,
+            "glass_tint": self.sl_dark.value() / 100.0,
             "accent": self.cb_accent.isChecked(),
             "shape": "notch" if self.sh_notch.isChecked() else "capsule",
             "accent_strength": self.sl_acc.value() / 100.0,
@@ -577,6 +676,9 @@ class Ayarlar(QWidget):
             "weather_minutes": self.sp_weather.value(),
             "place": None if (auto or not il) else [il, ilce or il],
             "tabs": self.tab_order(),
+            "taskbar_hide_native": self.cb_hide_native.isChecked(),
+            "taskbar_autohide": self.cb_tb_autohide.isChecked(),
+            "autostart": self.cb_autostart.isChecked(),
         }
 
     def flush_prefs(self):
@@ -600,6 +702,11 @@ class Ayarlar(QWidget):
         btn_pos.clicked.connect(self.reset_pos)
         card.add(make_row("Ada konumu",
                           "Adayı sürükleyerek taşıyabilirsin. Konum otomatik hatırlanır.", btn_pos))
+        self.cb_autostart = Toggle(bool(self.prefs.get("autostart", True)))
+        self.cb_autostart.toggled.connect(self.changed)
+        card.add(make_row("Windows açılınca başlat",
+                          "Bilgisayar açıldığında ada ve görev çubuğu kendiliğinden gelir.",
+                          self.cb_autostart))
         lay.addWidget(card)
 
         self.section(lay, "Ada uygulaması")
@@ -630,11 +737,11 @@ class Ayarlar(QWidget):
     def refresh_island_state(self):
         pids = island_pids()
         running = bool(pids)
-        on = "<span style='color:#34d399'>●</span>&nbsp;&nbsp;Çalışıyor"
-        off = "<span style='color:#71717a'>●</span>&nbsp;&nbsp;Çalışmıyor"
+        on = "<span style='color:#6fe3a8'>●</span>&nbsp;&nbsp;Çalışıyor"
+        off = "<span style='color:rgba(255,255,255,0.45)'>●</span>&nbsp;&nbsp;Çalışmıyor"
         if psutil is None:
             self.lb_island.setText("Durum bilinmiyor (psutil kurulu değil).")
-            self.pill.setText("<span style='color:#71717a'>●</span>&nbsp;&nbsp;Durum bilinmiyor")
+            self.pill.setText("<span style='color:rgba(255,255,255,0.45)'>●</span>&nbsp;&nbsp;Durum bilinmiyor")
         else:
             self.lb_island.setText(on if running else off)
             self.pill.setText(on if running else off)
@@ -643,27 +750,39 @@ class Ayarlar(QWidget):
         self.btn_stop.setEnabled(running)
 
     def start_island(self):
-        if not os.path.exists(ISLAND_SCRIPT):
-            self.toast("island_qt.py bulunamadı. Bu uygulamayı onunla aynı klasöre koy.", ok=False)
-            return
-        try:
-            subprocess.Popen([python_exe(), ISLAND_SCRIPT], cwd=HERE)
+        if T.launch("main"):
             self.toast("Ada başlatılıyor…")
-        except Exception as e:
-            self.toast(f"Başlatılamadı: {e}", ok=False)
-        QTimer.singleShot(1500, self.refresh_island_state)
+        else:
+            self.toast("Başlatılamadı.", ok=False)
+        QTimer.singleShot(2000, self.refresh_island_state)
+        QTimer.singleShot(2000, self.refresh_taskbar_state)
 
     def stop_island(self):
-        for pid in island_pids():
+        st = app_status()
+        if st:                                       # düzgün kapat: Windows çubuğunu kendisi geri getirir
+            update_prefs(app_quit=True)
+            QTimer.singleShot(3000, lambda pid=int(st["pid"]): self.force_stop(pid))
+        for pid in legacy_pids("island_qt"):
             try:
                 psutil.Process(pid).terminate()
             except Exception:
                 pass
-        QTimer.singleShot(800, self.refresh_island_state)
+        QTimer.singleShot(1200, self.refresh_island_state)
+        QTimer.singleShot(1200, self.refresh_taskbar_state)
+
+    def force_stop(self, pid):
+        try:
+            if psutil is not None and psutil.pid_exists(pid):
+                psutil.Process(pid).terminate()
+                show_native_taskbar()
+        except Exception:
+            pass
+        self.refresh_island_state()
+        self.refresh_taskbar_state()
 
     def restart_island(self):
         self.stop_island()
-        QTimer.singleShot(1200, self.start_island)
+        QTimer.singleShot(3500, self.start_island)
 
     # ----- Pomodoro -----
     def build_pomo(self):
@@ -860,35 +979,39 @@ class Ayarlar(QWidget):
 
     # ----- Görünüm -----
     def build_look(self):
-        lay = self.new_page("Görünüm", "Adanın arka planı ve albüm kapağı renkleri.")
+        lay = self.new_page("Görünüm", "Adanın camı, şekli ve albüm kapağı renkleri.")
 
-        # önizleme kartı
+        # önizleme: örnek bir masaüstü üstünde cam ada (koyuluk ve renk ayarı canlı yansır)
         pcard = Card()
         pbox = QWidget()
         pl = QVBoxLayout(pbox)
-        pl.setContentsMargins(20, 18, 20, 18)
+        pl.setContentsMargins(20, 18, 20, 14)
         pl.setSpacing(8)
         self.preview = QLabel()
-        self.preview.setFixedSize(PREVIEW_W, PREVIEW_H)
+        self.preview.setFixedSize(PREVIEW_W + 120, PREVIEW_H + 20)
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         pl.addWidget(self.preview, 0, Qt.AlignmentFlag.AlignHCenter)
-        cap = QLabel("Önizleme (karartma canlı yansır)")
+        cap = QLabel("Önizleme: örnek masaüstü üstünde")
         cap.setObjectName("hint")
         cap.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         pl.addWidget(cap)
         pcard.add(pbox)
         lay.addWidget(pcard)
 
+        self.section(lay, "Cam")
         card = Card()
-        self.lb_bg = QLabel("")
-        self.lb_bg.setObjectName("hint")
-        self.lb_bg.setWordWrap(True)
-        b1 = QPushButton("Resim seç…")
-        b1.clicked.connect(self.pick_bg)
-        b2 = QPushButton("Varsayılan")
-        b2.clicked.connect(self.default_bg)
-        for b in (b1, b2):
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cb_blur = Toggle(False)          # bulanıklık kaldırıldı; önizleme için gizli tutulur
+        self.cb_blur.setVisible(False)
+        self.sl_dark = QSlider(Qt.Orientation.Horizontal)
+        self.sl_dark.setRange(15, 95)
+        self.sl_dark.setValue(int(round(float(self.prefs.get("glass_tint", 0.5)) * 100)))
+        self.lb_dark = QLabel(f"%{self.sl_dark.value()}")
+        self.lb_dark.setObjectName("value")
+        self.sl_dark.valueChanged.connect(lambda v: self.lb_dark.setText(f"%{v}"))
+        self.sl_dark.valueChanged.connect(self.render_preview)
+        self.sl_dark.valueChanged.connect(self.changed)
+        card.add(make_row("Cam koyuluğu", "Düşük: arkası daha çok görünür. Yüksek: yazılar her zeminde okunur.",
+                          self.slider_box(self.sl_dark, self.lb_dark)))
         self.sh_capsule = ShapeChoice("capsule", "Kapsül")
         self.sh_notch = ShapeChoice("notch", "Çentik")
         shape_grp = QButtonGroup(self)
@@ -898,26 +1021,19 @@ class Ayarlar(QWidget):
         self._shape_group = shape_grp
         (self.sh_notch if self.prefs.get("shape") == "notch" else self.sh_capsule).setChecked(True)
         self.sh_notch.toggled.connect(self.changed)
+        self.sh_notch.toggled.connect(self.render_preview)
         card.add(make_row("Ada şekli", "Kapsül ekranın üstünde yüzer, çentik üst kenara yapışır.",
                           hbox(self.sh_capsule, self.sh_notch, spacing=10)))
-        card.add(make_row("Arka plan resmi", self.lb_bg, hbox(b1, b2)))
+        lay.addWidget(card)
 
-        self.sl_dark = QSlider(Qt.Orientation.Horizontal)
-        self.sl_dark.setRange(0, 90)
-        self.sl_dark.setValue(int(round(float(self.prefs.get("darken", 0.35)) * 100)))
-        self.lb_dark = QLabel(f"%{self.sl_dark.value()}")
-        self.lb_dark.setObjectName("value")
-        self.sl_dark.valueChanged.connect(lambda v: self.lb_dark.setText(f"%{v}"))
-        self.sl_dark.valueChanged.connect(self.render_preview)
-        self.sl_dark.valueChanged.connect(self.changed)
-        card.add(make_row("Resmin karartılması", "Yazıların okunması için resmin üstüne siyah katman.",
-                          self.slider_box(self.sl_dark, self.lb_dark)))
-
+        self.section(lay, "Albüm rengi")
+        card2 = Card()
         self.cb_accent = Toggle(bool(self.prefs.get("accent", True)))
         self.cb_accent.toggled.connect(self.changed)
-        card.add(make_row("Albüm rengini yansıt", "Çalan şarkının kapak rengi adanın arka planına karışır.",
-                          self.cb_accent))
-
+        self.cb_accent.toggled.connect(self.render_preview)
+        card2.add(make_row("Albüm rengini yansıt",
+                           "Çalan şarkının kapak rengi camın içine karışır; sanatçı adı ve "
+                           "ilerleme çizgisi de o rengi alır.", self.cb_accent))
         self.sl_acc = QSlider(Qt.Orientation.Horizontal)
         self.sl_acc.setRange(10, 100)
         self.sl_acc.setValue(int(round(float(self.prefs.get("accent_strength", 0.85)) * 100)))
@@ -925,11 +1041,13 @@ class Ayarlar(QWidget):
         self.lb_acc.setObjectName("value")
         self.sl_acc.valueChanged.connect(lambda v: self.lb_acc.setText(f"%{v}"))
         self.sl_acc.valueChanged.connect(self.changed)
-        card.add(make_row("Renk yoğunluğu", "Albüm renginin ne kadar belirgin olacağı.",
-                          self.slider_box(self.sl_acc, self.lb_acc)))
-        lay.addWidget(card)
+        self.sl_acc.valueChanged.connect(self.render_preview)
+        card2.add(make_row("Renk yoğunluğu", "Albüm renginin ne kadar belirgin olacağı.",
+                           self.slider_box(self.sl_acc, self.lb_acc)))
+        lay.addWidget(card2)
         lay.addStretch(1)
-        self.show_bg_preview()
+        self.load_preview_wall()
+        self.render_preview()
 
     def slider_box(self, slider, label):
         slider.setFixedWidth(220)
@@ -937,52 +1055,110 @@ class Ayarlar(QWidget):
         label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         return hbox(slider, label, spacing=12)
 
-    def bg_path(self):
-        return self.bg_file if os.path.isabs(self.bg_file) else os.path.join(HERE, self.bg_file)
-
-    def show_bg_preview(self):
-        path = self.bg_path()
+    def load_preview_wall(self):
+        """Önizleme için örnek masaüstü: klasördeki resim, yoksa çizilmiş bir gökyüzü."""
+        pw, ph = PREVIEW_W + 120, PREVIEW_H + 20
+        path = os.path.join(HERE, DEFAULT_BG)
         pm = QPixmap(path) if os.path.exists(path) else QPixmap()
         if pm.isNull():
-            self._bg_base = None
-            self.lb_bg.setText(f"{path}\n(bulunamadı: ada düz siyah görünür)")
-        else:
-            pm = pm.scaled(PREVIEW_W, PREVIEW_H, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                           Qt.TransformationMode.SmoothTransformation)
-            x, y = (pm.width() - PREVIEW_W) // 2, (pm.height() - PREVIEW_H) // 2
-            self._bg_base = pm.copy(x, y, PREVIEW_W, PREVIEW_H)
-            self.lb_bg.setText(path)
-        self.render_preview()
+            pm = QPixmap(pw, ph)
+            p = QPainter(pm)
+            g = QLinearGradient(0, 0, pw, ph)
+            g.setColorAt(0, QColor("#4f86b8"))
+            g.setColorAt(1, QColor("#1f3550"))
+            p.fillRect(pm.rect(), QBrush(g))
+            p.end()
+        pm = pm.scaled(pw, ph, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                       Qt.TransformationMode.SmoothTransformation)
+        pm = pm.copy((pm.width() - pw) // 2, (pm.height() - ph) // 2, pw, ph)
+        self._wall = pm
+        self._wall_blur = pm.scaled(pw // 12, ph // 12, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                    Qt.TransformationMode.SmoothTransformation).scaled(
+            pw, ph, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
 
     def render_preview(self, *args):
-        out = QPixmap(PREVIEW_W, PREVIEW_H)
+        if not hasattr(self, "_wall") or not hasattr(self, "sl_acc"):
+            return
+        pw, ph = PREVIEW_W + 120, PREVIEW_H + 20
+        out = QPixmap(pw, ph)
         out.fill(Qt.GlobalColor.transparent)
         p = QPainter(out)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(0, 0, PREVIEW_W, PREVIEW_H), 30, 30)
-        p.setClipPath(path)
-        if self._bg_base is not None:
-            p.drawPixmap(0, 0, self._bg_base)
+        frame = QPainterPath()
+        frame.addRoundedRect(QRectF(0, 0, pw, ph), 10, 10)
+        p.setClipPath(frame)
+        p.drawPixmap(0, 0, self._wall)
+        notch = self.sh_notch.isChecked()
+        iw, ih = 300, 96
+        r = QRectF((pw - iw) / 2, 0 if notch else 12, iw, ih)
+        isl = QPainterPath()
+        if notch:
+            rad = 24
+            isl.moveTo(r.left(), r.top())
+            isl.lineTo(r.right(), r.top())
+            isl.lineTo(r.right(), r.bottom() - rad)
+            isl.arcTo(QRectF(r.right() - 2 * rad, r.bottom() - 2 * rad, 2 * rad, 2 * rad), 0, -90)
+            isl.lineTo(r.left() + rad, r.bottom())
+            isl.arcTo(QRectF(r.left(), r.bottom() - 2 * rad, 2 * rad, 2 * rad), 270, -90)
+            isl.closeSubpath()
         else:
-            p.fillRect(out.rect(), QColor(0, 0, 0))
-        p.fillRect(out.rect(), QColor(0, 0, 0, int(255 * self.sl_dark.value() / 100.0)))
+            isl.addRoundedRect(r, 24, 24)
+        p.save()
+        p.setClipPath(isl, Qt.ClipOperation.IntersectClip)
+        if self.cb_blur.isChecked():
+            p.drawPixmap(0, 0, self._wall_blur)
+        p.restore()
+        T.paint_glass(p, isl, r, self.sl_dark.value() / 100.0, self.cb_blur.isChecked())
+        acc = QColor("#d9708f")
+        if self.cb_accent.isChecked():
+            g = QLinearGradient(r.left(), 0, r.right(), 0)
+            a1, a2 = QColor(acc), QColor(acc)
+            st = self.sl_acc.value() / 100.0
+            a1.setAlphaF(min(1.0, st * 0.62))
+            a2.setAlphaF(min(1.0, st * 0.12))
+            g.setColorAt(0, a1)
+            g.setColorAt(1, a2)
+            p.fillPath(isl, QBrush(g))
+        T.paint_glass_edge(p, isl, r)
+        # örnek içerik: kapak, şarkı adı, sanatçı, ilerleme
+        ax, ay = r.left() + 16, r.top() + 14
+        cov = QLinearGradient(ax, ay, ax + 46, ay + 46)
+        cov.setColorAt(0, QColor("#f0a3bd"))
+        cov.setColorAt(1, QColor("#7b4f8a"))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(cov))
+        p.drawRoundedRect(QRectF(ax, ay, 46, 46), 9, 9)
+        f1 = T.font(10.5, QFont.Weight.DemiBold, display=True)
+        f2 = T.font(9)
+        p.setFont(f1)
+        p.setPen(QColor("white"))
+        p.drawText(QRectF(ax + 58, ay + 4, 200, 20), Qt.AlignmentFlag.AlignLeft, "Gece Yarısı Treni")
+        p.setFont(f2)
+        ink = T.lighten_for_text(acc) if self.cb_accent.isChecked() else QColor(T.ICE)
+        p.setPen(ink)
+        p.drawText(QRectF(ax + 58, ay + 24, 200, 18), Qt.AlignmentFlag.AlignLeft, "Kalben")
+        y = r.bottom() - 18
+        xa, xb = r.left() + 16, r.right() - 16
+        xp = xa + (xb - xa) * 0.62
+        wave = QPainterPath()
+        import math
+        wave.moveTo(xa, y)
+        x = xa
+        while x < xp:
+            x = min(xp, x + 1.5)
+            wave.lineTo(x, y + 2.4 * min(1.0, (xp - x) / 8) * math.sin((x - xa) / 12 * 2 * math.pi))
+        pen = QPen(ink, 2)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(wave)
+        p.setPen(QPen(QColor(255, 255, 255, 60), 2))
+        p.drawLine(QPointF(xp + 4, y), QPointF(xb, y))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("white"))
+        p.drawRoundedRect(QRectF(xp - 1.5, y - 6, 3, 12), 1.5, 1.5)
         p.end()
         self.preview.setPixmap(out)
-
-    def pick_bg(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Arka plan resmi", HERE,
-                                              "Resimler (*.jpg *.jpeg *.png *.webp *.bmp)")
-        if path:
-            inside = os.path.dirname(os.path.abspath(path)) == os.path.abspath(HERE)
-            self.bg_file = os.path.basename(path) if inside else path
-            self.show_bg_preview()
-            self.changed()
-
-    def default_bg(self):
-        self.bg_file = DEFAULT_BG
-        self.show_bg_preview()
-        self.changed()
 
     # ----- Hava durumu -----
     def build_weather(self):
@@ -1085,6 +1261,65 @@ class Ayarlar(QWidget):
             out.insert(0, "main")
         return out
 
+    # ----- Görev çubuğu -----
+    def build_taskbar(self):
+        lay = self.new_page("Görev çubuğu",
+                            "Adayla aynı buzlu camdan, ekranın altında yüzen görev çubuğu.")
+        card = Card()
+        self.lb_tb = QLabel("")
+        self.lb_tb.setObjectName("hint")
+        self.btn_tb_start = QPushButton("Başlat")
+        self.btn_tb_start.setObjectName("primary")
+        self.btn_tb_start.clicked.connect(self.start_taskbar)
+        self.btn_tb_stop = QPushButton("Kapat")
+        self.btn_tb_stop.setObjectName("danger")
+        self.btn_tb_stop.clicked.connect(self.stop_taskbar)
+        for b in (self.btn_tb_start, self.btn_tb_stop):
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+        card.add(make_row("Görev çubuğu", self.lb_tb, hbox(self.btn_tb_start, self.btn_tb_stop)))
+        self.cb_hide_native = Toggle(bool(self.prefs.get("taskbar_hide_native", False)))
+        self.cb_hide_native.toggled.connect(self.changed)
+        card.add(make_row("Windows görev çubuğunu gizle",
+                          "Açıkken Windows'un kendi çubuğu gizlenir, kapatınca geri gelir.",
+                          self.cb_hide_native))
+        self.cb_tb_autohide = Toggle(bool(self.prefs.get("taskbar_autohide", True)))
+        self.cb_tb_autohide.toggled.connect(self.changed)
+        card.add(make_row("Otomatik gizle",
+                          "Bir uygulama tam ekran ya da büyütülmüşken çubuk aşağı kayar; fareyi en alta "
+                          "götürünce geri gelir.", self.cb_tb_autohide))
+        lay.addWidget(card)
+        lay.addWidget(self.hint("Sabitlemek için bir uygulamanın simgesine sağ tıkla. "
+                                "Başlat düğmesi, saat ve ses simgeleri Windows'un kendi "
+                                "menülerini açar."))
+        lay.addStretch(1)
+        self.refresh_taskbar_state()
+
+    def taskbar_running(self):
+        st = app_status()
+        return bool(st and st.get("taskbar")) or bool(legacy_pids("gorev_cubugu"))
+
+    def refresh_taskbar_state(self):
+        if not hasattr(self, "lb_tb"):
+            return
+        running = self.taskbar_running()
+        self.lb_tb.setText("<span style='color:#6fe3a8'>●</span>&nbsp;&nbsp;Çalışıyor" if running
+                           else "<span style='color:rgba(255,255,255,0.45)'>●</span>&nbsp;&nbsp;Çalışmıyor")
+        self.btn_tb_start.setEnabled(not running)
+        self.btn_tb_stop.setEnabled(running)
+
+    def start_taskbar(self):
+        update_prefs(taskbar_on=True)            # çalışan Dinamik Ada çubuğu açar
+        if not app_status():
+            T.launch("main")
+            QTimer.singleShot(2000, self.refresh_island_state)
+        self.toast("Görev çubuğu başlatılıyor…")
+        QTimer.singleShot(2000, self.refresh_taskbar_state)
+
+    def stop_taskbar(self):
+        # çubuk kendini kapatır, Windows çubuğunu geri açar (eski ayrı süreç taskbar_quit'e bakar)
+        update_prefs(taskbar_on=False, taskbar_quit=True)
+        QTimer.singleShot(2500, self.refresh_taskbar_state)
+
     def closeEvent(self, e):
         if self.notes_timer.isActive():
             self.flush_notes()
@@ -1095,8 +1330,7 @@ class Ayarlar(QWidget):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
-    app.setFont(QFont("Segoe UI", 10))
+    app.setFont(QFont(T.ui_family(), 10))
     win = Ayarlar()
     win.show()
-    enable_dark_titlebar(win)
     sys.exit(app.exec())

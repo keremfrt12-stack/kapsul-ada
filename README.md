@@ -1,8 +1,8 @@
-# Ada
+# Dinamik Ada
 
-Windows için ekranın üstünde duran, saat, hava durumu, müzik ve bildirimleri gösteren küçük bir "ada". Fareyle üstüne gelince açılır, sayfalar arasında tekerlekle gezilir. İstersen yüzen bir **kapsül**, istersen ekranın üst kenarına yapışan bir **çentik** olarak kullanabilirsin.
+Windows için ekranın üstünde duran, saat, hava durumu, müzik ve bildirimleri gösteren yarı saydam, buzlu cam görünümlü bir "ada"; altta da aynı camdan yüzen bir **görev çubuğu**. Ada fareyle üstüne gelince açılır, sayfalar arasında üstteki sekmelerle ya da tekerlekle gezilir. İstersen yüzen bir **kapsül**, istersen ekranın üst kenarına yapışan bir **çentik** olarak kullanabilirsin.
 
-> **Beta (v0.1).** Şimdilik yalnızca geliştiricinin bilgisayarında denendi. Hata bulursan [Issues](../../issues) bölümüne yaz.
+> **Beta (v0.2).** Şimdilik yalnızca geliştiricinin bilgisayarında denendi. Hata bulursan [Issues](../../issues) bölümüne yaz.
 
 <!-- Buraya kısa bir demo ekle (docs/demo.gif), sonra aşağıdaki satırı aç: -->
 <!-- ![Demo](docs/demo.gif) -->
@@ -10,28 +10,44 @@ Windows için ekranın üstünde duran, saat, hava durumu, müzik ve bildirimler
 ## Özellikler
 
 - **Saat ve hava durumu:** Konumunu kendisi bulur, hava durumunu MGM'den (Meteoroloji Genel Müdürlüğü) alır, MGM'ye ulaşılamazsa Open-Meteo'yu kullanır. Konum ve hava durumu varsayılan olarak 15 dakikada bir yenilenir, süre ayarlardan değiştirilebilir.
-- **Müzik:** Windows'un medya oturumunu izler (Spotify, tarayıcı vb.). Şarkı adı, sanatçı, albüm kapağı ve önceki/oynat/sonraki düğmeleri vardır. Albüm kapağının rengi adanın arka planına yansıtılabilir.
+- **Müzik:** Windows'un medya oturumunu izler (Spotify, tarayıcı vb.). Büyük albüm kapağı, şarkı adı, sanatçı, önceki/oynat/sonraki düğmeleri ve tıklayınca şarkıda ileri-geri saran dalgalı ilerleme çizgisi vardır. Albüm kapağının rengi adanın camına yansıtılabilir.
+- **Görev çubuğu:** Ekranın altında yüzen, adayla aynı camdan görev çubuğu. Sabitlenen ve açık uygulamalar (Microsoft Store uygulamaları kendi logolarıyla), çalan şarkı, ağ, ses ve saat. Bir uygulama tam ekran ya da büyütülmüşken aşağı kayar, fareyi ekranın en altına götürünce geri gelir. İstersen Windows'un kendi görev çubuğunu gizler; uygulama kapanınca geri getirir.
 - **Bildirimler:** Windows bildirimlerini başlık, mesaj ve uygulama logosuyla gösterir.
 - **Şarj animasyonu:** Şarj takılınca kısa bir animasyon oynar.
 - **Sistem durumu:** İşlemci, bellek, disk ve ağ kullanımı.
 - **Uygulama kısayolları:** Başlat menüsünden ya da dosya seçerek ekle, bir tıkla aç.
 - **Pomodoro ve hızlı notlar**, **pano geçmişi** ve **ses karıştırıcı** sekmeleri.
 - **Tam ekranda otomatik gizlenme** (oyun ve video için).
-- **Ayarlar uygulaması:** Değişiklikler kaydedilir ve ada çalışırken 1-2 saniyede uygulanır, yeniden başlatmak gerekmez.
+- **Ayarlar uygulaması:** Değişiklikler kaydedilir ve ada çalışırken 1-2 saniyede uygulanır, yeniden başlatmak gerekmez. Cam koyuluğu, şekil ve albüm rengi buradan ayarlanır.
+- **Windows açılınca başlat:** İstersen bilgisayar açıldığında ada ve görev çubuğu kendiliğinden gelir.
+- **Hafif:** Ada ve görev çubuğu tek süreçte çalışır; boştayken işlemci kullanımı birkaç yüzdeyi geçmez.
 
 ## Kullanım
 
 - **Aç/kapa:** Farenin imlecini adanın üstüne getirince açılır, çekince küçülür.
-- **Sayfalar:** Açıkken fare tekerleğini çevir ya da alttaki noktalara tıkla.
+- **Sayfalar:** Açıkken üstteki sekme simgelerine tıkla ya da fare tekerleğini çevir. Sağdaki dişli ayarları açar.
 - **Taşıma:** Adayı sürükleyerek taşıyabilirsin.
 - **Menü:** Adaya sağ tıkla (Ayarlar, konumu sıfırla, çıkış).
+- **Görev çubuğu:** Uygulama simgesine tıklayınca öne gelir ya da küçülür; sağ tıkla sabitle, yeni pencere aç ya da kapat. Çubuğun boş yerine sağ tıkla: ayarlar, Görev Yöneticisi, kapat.
 
-## Gereksinimler
+## Hazır sürümü kurma (Python gerekmez)
 
-- Windows 10 veya 11
+1. [Releases](../../releases) bölümünden son `DinamikAda-*.zip` dosyasını indir.
+2. Zip'i kalıcı bir klasöre çıkar (ör. `Belgeler\DinamikAda`). Klasörü sonradan taşırsan "Windows açılınca başlat" ayarını kapatıp yeniden aç.
+3. `DinamikAda.exe` dosyasını çalıştır.
+
+Exe imzalı olmadığı için Windows ilk açılışta "Windows bilgisayarınızı korudu" uyarısı gösterebilir: **Ek bilgi > Yine de çalıştır**.
+
+> **Windows görev çubuğu hakkında:** Ayarlar > Görev çubuğu'nda "Windows görev çubuğunu gizle" açıksa Windows'un kendi çubuğu gizlenir. Uygulamayı **Ayarlar > Genel > Kapat** ile ya da görev çubuğuna sağ tıklayıp kapatırsan geri gelir. Uygulama çökerse Windows çubuğu bir sonraki açılışta ya da Windows Gezgini yeniden başlayınca geri gelir.
+
+## Kaynaktan çalıştırma
+
+Gereksinimler:
+
+- Windows 10 veya 11 (cam görünüm Windows 11'de daha iyi görünür)
 - Python 3.10 veya üstü (3.14 ile denendi)
 
-## Kurulum
+### Kurulum
 
 ```powershell
 git clone https://github.com/keremfrt12-stack/kapsul-ada.git
@@ -41,15 +57,24 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-## Çalıştırma
+### Çalıştırma
 
 ```powershell
-python island_qt.py
+python dinamik_ada.py
 ```
 
-Konsol penceresi açılmasın istersen `pythonw island_qt.py` kullan.
+Konsol penceresi açılmasın istersen `pythonw dinamik_ada.py` kullan. Yalnızca adayı çalıştırmak için `python island_qt.py`, yalnızca görev çubuğu için `python gorev_cubugu.py`.
 
-Ayarlara adanın üstüne **sağ tık > Ayarlar…** ile ulaşırsın. Doğrudan açmak için `python ada_ayarlari.py`.
+Ayarlara adadaki dişliden ya da **sağ tık > Ayarlar…** ile ulaşırsın. Doğrudan açmak için `python dinamik_ada.py --ayarlar`.
+
+### Exe derleme
+
+```powershell
+pip install pyinstaller
+python derle.py
+```
+
+Çıktı `uygulama\DinamikAda\DinamikAda.exe` olur. Betik çalışan uygulamayı düzgünce kapatır, yalnızca program dosyalarını değiştirir (ayar ve notlara dokunmaz) ve yeniden başlatır.
 
 ### Konum izni (otomatik konum için)
 
@@ -61,25 +86,27 @@ Windows'un konumunu kullanabilmesi için **Ayarlar > Gizlilik ve güvenlik > Kon
 
 İzin vermek istemezsen ya da konum yanlış çıkarsa Ayarlar > Hava durumu'ndan il ve ilçeyi elle yazabilirsin.
 
-### Arka plan resmi
-
-Telif sorunu olmasın diye depoda arka plan resmi yok. Ayarlar > Görünüm'den kendi resmini seçebilirsin. Resim seçmezsen ada düz siyah görünür.
-
 ## Sorun giderme
 
 - **Konum yanlış ya da "(IP)" yazıyor:** Windows konum izni verilmemiş demektir, yukarıdaki konum iznine bak ya da konumu elle yaz.
-- **Ayarlar penceresi açılmıyor:** `python ada_ayarlari.py` ile terminalde çalıştır, hata varsa orada görünür.
-- **Ada hiç açılmıyor:** `pip install -r requirements.txt` komutunu sanal ortam etkinken çalıştırdığından emin ol.
+- **Ayarlar penceresi açılmıyor:** `python dinamik_ada.py --ayarlar` ile terminalde çalıştır, hata varsa orada görünür.
+- **Ada hiç açılmıyor:** `pip install -r requirements.txt` komutunu sanal ortam etkinken çalıştırdığından emin ol. Exe kullanıyorsan hatalar exe'nin yanındaki `dinamik_ada.log` dosyasına yazılır.
+- **Windows görev çubuğu geri gelmedi:** Ayarlar > Görev çubuğu'nda "Windows görev çubuğunu gizle"yi kapat ya da Görev Yöneticisi'nden Windows Gezgini'ni yeniden başlat.
 
 ## Dosyalar
 
 | Dosya | Ne işe yarar |
 | --- | --- |
-| `island_qt.py` | Ada (ana uygulama) |
+| `dinamik_ada.py` | Başlatıcı: ada ve görev çubuğunu tek süreçte açar, `--ayarlar` ile ayarları |
+| `island_qt.py` | Ada |
+| `gorev_cubugu.py` | Görev çubuğu |
 | `ada_ayarlari.py` | Ayarlar uygulaması |
+| `ada_tema.py` | Ortak renkler, yazı tipleri, simgeler ve cam çizimi |
+| `derle.py` | Exe derleme betiği |
+| `DinamikAda.ico`, `DinamikAda.png` | Uygulama simgesi |
 | `requirements.txt` | Gerekli paketler |
 
-Ayarların tutulduğu `ada_ayar.json`, `notlar.json` ve `kisayollar.json` dosyaları kullanırken oluşur ve yalnızca senin bilgisayarında kalır.
+Ayarların tutulduğu `ada_ayar.json`, `notlar.json`, `kisayollar.json` ve `gorev_sabit.json` dosyaları kullanırken oluşur ve yalnızca senin bilgisayarında kalır. "Windows açılınca başlat" yalnızca exe sürümünde çalışır ve kullanıcının başlangıç listesine (`HKCU\...\Run`) bir satır ekler; ayarı kapatınca silinir.
 
 ## Veri kaynakları ve gizlilik
 
@@ -100,7 +127,8 @@ Konumu elle verirsen (Ayarlar > Hava durumu > Elle) konum bulma servisleri kulla
 - MGM'nin kullandığımız web servisi resmi olarak belgelenmiş bir API değildir. MGM adresi ya da yanıt biçimini değiştirirse hava durumu bozulabilir, bu durumda Open-Meteo yedeği devreye girer. Bu proje MGM ile bağlantılı değildir ve MGM tarafından onaylanmamıştır.
 - IP ile bulunan konum şehir düzeyinde yanlış çıkabilir.
 - Windows, bildirimlerin içindeki resimleri (ör. kişi fotoğrafları) uygulamalara vermez. Bildirimde yalnızca başlık, mesaj ve uygulama logosu görünür.
-- Kod şimdilik tek dosyada; ileride bölünecek.
+- Gerçek bulanıklık (akrilik) Qt'nin yarı saydam pencerelerinde siyah görüntüye yol açtığı için cam, yarı saydam koyu bir tonla çizilir; arkası bulanık değildir. Yoğun içerikte okunurluk için Ayarlar > Görünüm > Cam koyuluğu'nu artırabilirsin.
+- Görev çubuğu şimdilik yalnızca ana ekranda çalışır.
 
 ## Katkı
 
