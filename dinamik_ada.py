@@ -87,23 +87,89 @@ def clear_status():
         pass
 
 
+TASK_NAME = "DinamikAda"
+_autostart_done = None          # son uygulanan (açık/kapalı, exe yolu): her saniye tekrar etmesin
+
+
+def _task_xml(exe):
+    """Oturum açılır açılmaz başlatan görev. Başlangıç (Run) kaydı Windows tarafından
+    bilerek 30-40 sn geciktiriliyor; Görev Zamanlayıcı'nın oturum tetikleyicisi beklemiyor."""
+    from xml.sax.saxutils import escape
+    user = escape(f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}")
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Dinamik Ada: ada ve görev çubuğu</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId>
+    <LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>false</StartWhenAvailable>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled><Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{escape(exe)}</Command>
+    <WorkingDirectory>{escape(os.path.dirname(exe))}</WorkingDirectory></Exec></Actions>
+</Task>"""
+
+
+def _schtasks(*args):
+    import subprocess
+    r = subprocess.run(["schtasks", *args], capture_output=True, text=True,
+                       creationflags=0x08000000)          # CREATE_NO_WINDOW: konsol açılmasın
+    return r.returncode == 0, (r.stdout + r.stderr).strip()
+
+
+def _run_key(want):
+    """Yedek yol: HKCU Run kaydı (want=None ise siler)."""
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
+                        winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as k:
+        try:
+            cur = winreg.QueryValueEx(k, RUN_NAME)[0]
+        except FileNotFoundError:
+            cur = None
+        if want and cur != want:
+            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, want)
+        elif not want and cur is not None:
+            winreg.DeleteValue(k, RUN_NAME)
+
+
 def set_autostart(on):
-    """Yalnızca derlenmiş exe kendini başlangıca ekler (betik yolu taşınabilir değil)."""
+    """Yalnızca derlenmiş exe kendini başlangıca ekler (betik yolu taşınabilir değil).
+    Önce Görev Zamanlayıcı (gecikmesiz), olmazsa Run kaydı."""
+    global _autostart_done
     if not T.FROZEN:
         return
-    import winreg
+    exe = sys.executable
+    if _autostart_done == (on, exe):
+        return
+    _autostart_done = (on, exe)
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
-                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as k:
-            want = f'"{sys.executable}"'
+        if on:
+            path = os.path.join(HERE, "_gorev.xml")
+            with open(path, "w", encoding="utf-16") as f:
+                f.write(_task_xml(exe))
+            ok, msg = _schtasks("/Create", "/TN", TASK_NAME, "/XML", path, "/F")
             try:
-                cur = winreg.QueryValueEx(k, RUN_NAME)[0]
-            except FileNotFoundError:
-                cur = None
-            if on and cur != want:
-                winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, want)
-            elif not on and cur is not None:
-                winreg.DeleteValue(k, RUN_NAME)
+                os.remove(path)
+            except OSError:
+                pass
+            if ok:
+                _run_key(None)                         # iki kez başlamasın
+                print("Başlangıç: Görev Zamanlayıcı (oturum açılınca hemen).")
+            else:
+                print("Görev Zamanlayıcı kullanılamadı, Run kaydı kullanılıyor:", msg)
+                _run_key(f'"{exe}"')
+        else:
+            _schtasks("/Delete", "/TN", TASK_NAME, "/F")
+            _run_key(None)
     except Exception as e:
         print("Başlangıç kaydı değiştirilemedi:", e)
 
@@ -206,13 +272,25 @@ def run_main():
         set_autostart(bool(d.get("autostart", True)))
         write_status(taskbar=state["bar"] is not None, started=datetime.now().isoformat(timespec="seconds"))
 
+    def on_session_end(*_):
+        state["session_end"] = True               # Windows kapanıyor / oturum kapanıyor
+
     def on_quit():
+        d = load_prefs()
+        if state.get("session_end") and d.get("autostart", True) and d.get("taskbar_on", True):
+            # Bilgisayar kapanırken Windows çubuğunu "otomatik gizle"de bırak: açılışta önce o
+            # görünüp sonra bizimki gelmesin. Asıl ayar prefs'te (native_tb_state) duruyor;
+            # uygulama elle kapatılınca her zamanki gibi geri yüklenir.
+            print("Windows kapanıyor: Windows çubuğu gizli bırakıldı.")
+            clear_status()
+            return
         if state["bar"] is not None:
             state["bar"].shutdown()
             state["bar"] = None
         G._restore_native()
         clear_status()
 
+    app.commitDataRequest.connect(on_session_end)
     app.aboutToQuit.connect(on_quit)
     sync()
     timer = QTimer()

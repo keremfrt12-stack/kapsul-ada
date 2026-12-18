@@ -50,6 +50,7 @@ BAR_H = 52            # çubuğun yüksekliği
 MARGIN = 10           # ekranın altından boşluk
 RADIUS = 16
 PAD = 8
+BAT_W = 58                       # pil simgesi + yüzde
 PITCH = 46            # simgeler arası
 ICON = 28             # uygulama simgesi boyutu
 WIN_H = BAR_H + MARGIN + 4
@@ -418,6 +419,23 @@ def toggle_tray_overflow():
         return False
 
 
+class SYSTEM_POWER_STATUS(ctypes.Structure):
+    _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte),
+                ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", ctypes.c_ubyte),
+                ("BatteryLifeTime", wintypes.DWORD), ("BatteryFullLifeTime", wintypes.DWORD)]
+
+
+def battery():
+    """(yüzde, şarjda mı, kalan saniye ya da None); pil yoksa None. Ucuz bir sistem çağrısı."""
+    s = SYSTEM_POWER_STATUS()
+    if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(s)):
+        return None
+    if s.BatteryFlag & 128 or s.BatteryLifePercent == 255:      # pil yok / bilinmiyor
+        return None
+    left = None if s.BatteryLifeTime == 0xFFFFFFFF else int(s.BatteryLifeTime)
+    return int(s.BatteryLifePercent), s.ACLineStatus == 1, left
+
+
 def window_class(h):
     buf = ctypes.create_unicode_buffer(256)
     user32.GetClassNameW(h, buf, 256)
@@ -737,8 +755,12 @@ class Taskbar(QWidget):
                 groups.append({"key": key, "path": exe, "pinned": False, "wins": []})
             groups[gi]["wins"].append((h, title))
         fg = int(user32.GetForegroundWindow() or 0)
+        now = time.monotonic()
+        if now >= getattr(self, "_bat_at", 0):             # pil durumu 5 sn'de bir yeter
+            self._bat_at = now + 5
+            self.bat = battery()
         sig = ([(g["key"], tuple(w[0] for w in g["wins"])) for g in groups], fg,
-               datetime.now().strftime("%H:%M"), self.media_sig())
+               datetime.now().strftime("%H:%M"), self.media_sig(), self.bat)
         changed = sig != getattr(self, "_sig", None)
         self._sig = sig
         self.groups, self.fg = groups, fg
@@ -822,6 +844,8 @@ class Taskbar(QWidget):
         if self.has_media():
             w += 1 + 10 + 30 + 4 + 28 + 6
         w += 1 + 6 + 26 + 2 + 30 + 30 + 8 + 62 + PAD
+        if getattr(self, "bat", None):
+            w += BAT_W
         return w
 
     # --- çizim ---
@@ -930,7 +954,13 @@ class Taskbar(QWidget):
         vr = QRectF(x, cy - 15, 30, 30)
         hot(vr, "quick2")
         T.draw_icon(p, "vol", vr.center().x() + 1, cy, 15, T.INK, 1.5)
-        x += 30 + 8
+        x += 30
+        if getattr(self, "bat", None):
+            br = QRectF(x, cy - 15, BAT_W, 30)
+            hot(br, "battery")
+            self.draw_battery(p, br, *self.bat[:2])
+            x += BAT_W
+        x += 8
         cr = QRectF(x, cy - 20, 62, 40)
         hot(cr, "clock")
         now = datetime.now()
@@ -946,6 +976,39 @@ class Taskbar(QWidget):
         T.paint_glass_edge(p, path, r)
         p.end()
         self.hits = hits
+
+    def draw_battery(self, p, r, pct, charging):
+        """Pil: dolulukla dolan gövde, şarjdayken şimşek; yanında yüzde."""
+        bw, bh = 20.0, 10.0
+        bx, by = r.x() + 5, r.center().y() - bh / 2
+        low = pct <= 20 and not charging
+        ink = QColor(255, 120, 110) if low else QColor("white")
+        p.setPen(QPen(QColor(255, 255, 255, 200), 1.2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(bx, by, bw, bh), 2.6, 2.6)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, 200))
+        p.drawRoundedRect(QRectF(bx + bw + 1, by + 3, 1.8, bh - 6), 0.8, 0.8)    # uç
+        fill = max(1.5, (bw - 3) * min(pct, 100) / 100)
+        p.setBrush(QColor(120, 220, 150) if charging else ink)
+        p.drawRoundedRect(QRectF(bx + 1.5, by + 1.5, fill, bh - 3), 1.4, 1.4)
+        if charging:                                                       # şimşek
+            cx, cy = bx + bw / 2, by + bh / 2
+            bolt = QPainterPath()
+            bolt.moveTo(cx + 1.2, cy - 6.5)
+            bolt.lineTo(cx - 3.2, cy + 0.8)
+            bolt.lineTo(cx - 0.2, cy + 0.8)
+            bolt.lineTo(cx - 1.2, cy + 6.5)
+            bolt.lineTo(cx + 3.2, cy - 0.8)
+            bolt.lineTo(cx + 0.2, cy - 0.8)
+            bolt.closeSubpath()
+            p.setPen(QPen(QColor(20, 24, 32, 230), 1.6))
+            p.setBrush(QColor("white"))
+            p.drawPath(bolt)
+        p.setFont(self.f_date)
+        p.setPen(ink)
+        p.drawText(QRectF(bx + bw + 5, r.y(), r.right() - (bx + bw + 5), r.height()),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"{pct}%")
 
     @staticmethod
     def draw_wifi(p, cx, cy):
@@ -978,6 +1041,15 @@ class Taskbar(QWidget):
             if len(g["wins"]) > 1:
                 tip += f"  (+{len(g['wins']) - 1})"
             QToolTip.showText(e.globalPosition().toPoint(), tip, self)
+        elif h and h[0] == "battery" and getattr(self, "bat", None):
+            pct, ch, left = self.bat
+            if ch:
+                tip = f"Pil %{pct} · " + ("dolu, prize takılı" if pct >= 100 else "şarj oluyor")
+            else:
+                tip = f"Pil %{pct}"
+                if left:
+                    tip += f" · {left // 3600} sa {left % 3600 // 60} dk kaldı"
+            QToolTip.showText(e.globalPosition().toPoint(), tip, self)
         elif h and h[0] == "tray":
             QToolTip.showText(e.globalPosition().toPoint(), "Gizli simgeler", self)
 
@@ -1006,7 +1078,7 @@ class Taskbar(QWidget):
             return
         if kind == "start":
             send_keys(VK_LWIN)
-        elif kind in ("quick", "quick2"):
+        elif kind in ("quick", "quick2", "battery"):
             send_keys(VK_LWIN, ord("A"))
         elif kind == "clock":
             send_keys(VK_LWIN, ord("N"))
