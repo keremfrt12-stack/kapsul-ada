@@ -1,3 +1,4 @@
+# Dinamik Ada v0.4 beta
 """Dinamik Ada: ada ve görev çubuğu tek uygulamada.
 
 Çalıştırma:

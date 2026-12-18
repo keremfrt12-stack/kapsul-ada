@@ -1,3 +1,4 @@
+# Dinamik Ada v0.4 beta
 """Dinamik Ada'yı yeniden derler: uygulama\\DinamikAda\\DinamikAda.exe
 
 Kullanım (bu klasörde):   python derle.py

@@ -1,3 +1,4 @@
+# Dinamik Ada v0.4 beta
 """Dinamik Ada Ayarları: adanın ayarları için ayrı uygulama (modern arayüz).
 
 Çalıştırma:   python ada_ayarlari.py

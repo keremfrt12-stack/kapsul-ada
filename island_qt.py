@@ -1,3 +1,4 @@
+# Dinamik Ada v0.4 beta
 import asyncio
 import ctypes
 import hashlib

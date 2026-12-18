@@ -1,3 +1,4 @@
+# Dinamik Ada v0.4 beta
 """Dinamik Ada görev çubuğu: ekranın altında yüzen, adayla aynı buzlu camdan görev çubuğu.
 
 Çalıştırma:   python gorev_cubugu.py   (ya da Ayarlar > Görev çubuğu > Başlat)
