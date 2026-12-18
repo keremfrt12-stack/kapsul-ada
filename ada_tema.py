@@ -368,3 +368,270 @@ def launch(mode):
     except Exception as e:
         print("Başlatılamadı:", mode, e)
         return False
+
+
+# ------------------------- Başlat menüsü uygulamaları -------------------------
+START_DIRS = [
+    _os.path.join(_os.environ.get("ProgramData", r"C:\ProgramData"),
+                  r"Microsoft\Windows\Start Menu\Programs"),
+    _os.path.join(_os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs"),
+]
+_SKIP_WORDS = ("uninstall", "kaldır", "kaldir", "readme", "help", "yardım", "license")
+
+
+def scan_start_menu():
+    """Başlat menüsündeki uygulama kısayolları: [(ad, yol)], ada göre sıralı."""
+    found = {}
+    for base in START_DIRS:
+        if not base or not _os.path.isdir(base):
+            continue
+        for root, _, files in _os.walk(base):
+            for f in files:
+                if not f.lower().endswith(".lnk"):
+                    continue
+                name = f[:-4]
+                if any(k in name.lower() for k in _SKIP_WORDS):
+                    continue
+                found.setdefault(name.lower(), (name, _os.path.join(root, f)))
+    return sorted(found.values(), key=lambda t: t[0].lower())
+
+
+def file_icon(provider, path):
+    """Kısayolsa hedef programın simgesi (ok işareti görünmesin)."""
+    from PyQt6.QtCore import QFileInfo
+    if path.lower().endswith(".lnk"):
+        try:
+            target = QFileInfo(path).symLinkTarget()
+            if target and _os.path.exists(target):
+                path = target
+        except Exception:
+            pass
+    return provider.icon(QFileInfo(path))
+
+
+def app_display_name(path):
+    return _os.path.splitext(_os.path.basename(path))[0] if path else "Uygulama"
+
+
+# ------------------------- sabitlenen uygulamalar (Windows ile ortak) -------------------------
+# Bir sabit iki biçimde olabilir: dosya yolu (.exe / .lnk) ya da Store uygulaması için
+# "shell:AppsFolder\<AppUserModelID>" (ör. shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude).
+APPS_PREFIX = "shell:AppsFolder\\"
+NATIVE_PIN_DIR = _os.path.join(_os.environ.get("APPDATA", ""),
+                               r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar")
+
+
+def lnk_target(path):
+    from PyQt6.QtCore import QFileInfo
+    try:
+        t = QFileInfo(path).symLinkTarget()
+        return t if t and _os.path.exists(t) else ""
+    except Exception:
+        return ""
+
+
+def package_family(exe):
+    """...\\WindowsApps\\Ad_sürüm_mimari__yayıncı\\... -> 'ad_yayıncı' (küçük harf); değilse ''."""
+    low = exe.lower().replace("/", "\\")
+    key = "\\windowsapps\\"
+    i = low.find(key)
+    if i < 0:
+        return ""
+    folder = low[i + len(key):].split("\\")[0]
+    parts = folder.split("_")
+    if len(parts) < 2:
+        return ""
+    return f"{parts[0]}_{parts[-1]}"
+
+
+def app_key(path):
+    """Aynı uygulamanın sabiti ile çalışan penceresini eşleştirmek için anahtar."""
+    if not path:
+        return ""
+    if path.lower().startswith(APPS_PREFIX.lower()):
+        return "pkg:" + path[len(APPS_PREFIX):].split("!")[0].lower()
+    if path.lower().endswith(".lnk"):
+        t = lnk_target(path)
+        if t:
+            path = t
+        elif _os.path.basename(path).lower() in ("file explorer.lnk", "dosya gezgini.lnk"):
+            path = _os.path.join(_os.environ.get("WINDIR", r"C:\Windows"), "explorer.exe")
+    fam = package_family(path)
+    if fam:
+        return "pkg:" + fam
+    return _os.path.normcase(_os.path.abspath(path))
+
+
+def native_pins():
+    """Windows görev çubuğuna sabitlenenler, Windows'taki sırasıyla."""
+    import re
+    out = []
+    files = {}
+    try:
+        for f in _os.listdir(NATIVE_PIN_DIR):
+            if f.lower().endswith(".lnk"):
+                files[f.lower()] = _os.path.join(NATIVE_PIN_DIR, f)
+    except Exception:
+        pass
+    blob = b""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband") as k:
+            blob = winreg.QueryValueEx(k, "Favorites")[0]
+    except Exception:
+        pass
+    pat = re.compile(r"[\w .\-()&+]+\.lnk|[\w.\-]+_[a-z0-9]{13}![\w.\-]+")
+    hits = []
+    for off in (0, 1):                        # dizgiler blokta tek ya da çift baytta başlayabilir
+        txt = blob[off:].decode("utf-16-le", errors="replace")
+        for m in pat.finditer(txt):
+            hits.append((off + m.start() * 2, m.group(0)))
+    used = set()
+    for _, s in sorted(hits):
+        if s.lower().endswith(".lnk"):
+            name = next((f for f in files if s.lower().endswith(f)), None)   # baştaki çöp karakterleri at
+            if name and name not in used:
+                used.add(name)
+                out.append(files[name])
+        else:
+            p = APPS_PREFIX + s
+            if p not in out:
+                out.append(p)
+    for name, p in sorted(files.items()):    # blokta bulunamayan kısayollar sona
+        if name not in used:
+            out.append(p)
+    return out
+
+
+def merge_pins(first, then):
+    """İki sabit listesini, aynı uygulamayı iki kez koymadan birleştirir."""
+    out, keys = [], set()
+    for p in list(first) + list(then):
+        k = app_key(p)
+        if k and k not in keys:
+            keys.add(k)
+            out.append(p)
+    return out
+
+
+def _shell_item(path, iid):
+    import comtypes
+    from comtypes import GUID
+    try:
+        comtypes.CoInitialize()
+    except Exception:
+        pass
+    fn = ctypes.windll.shell32.SHCreateItemFromParsingName
+    fn.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)]
+    fn.restype = ctypes.c_long
+    out = ctypes.c_void_p()
+    if fn(path, None, ctypes.byref(GUID(iid)), ctypes.byref(out)) != 0 or not out.value:
+        return None
+    return out
+
+
+def shell_display_name(path):
+    """Kabuğun gösterdiği ad (Store uygulamaları için 'Ayarlar', 'Microsoft Store' gibi)."""
+    if not path.lower().startswith(APPS_PREFIX.lower()):
+        return app_display_name(path)
+    try:
+        ptr = _shell_item(path, "{43826d1e-e718-42ee-bc55-a1e261c37bfe}")   # IShellItem
+        if ptr is None:
+            raise OSError
+        vtbl = ctypes.cast(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_void_p))[0],
+                           ctypes.POINTER(ctypes.c_void_p))
+        GetDisplayName = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_int,
+                                            ctypes.POINTER(ctypes.c_wchar_p))(vtbl[5])
+        Release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])
+        name = ctypes.c_wchar_p()
+        hr = GetDisplayName(ptr, 0, ctypes.byref(name))                    # SIGDN_NORMALDISPLAY
+        val = name.value if hr == 0 else None
+        if hr == 0:
+            ctypes.windll.ole32.CoTaskMemFree(name)
+        Release(ptr)
+        if val:
+            return val
+    except Exception:
+        pass
+    aumid = path[len(APPS_PREFIX):]
+    return aumid.split("!")[0].split("_")[0].split(".")[-1]
+
+
+def _dib_to_qimage(hbm):
+    """Kabuğun verdiği 32 bit DIB'i saydamlığıyla QImage'e çevirir.
+    QImage.fromHBITMAP bazı simgelerde saydamlığı atıyor (siyah kare); bu yüzden pikselleri
+    doğrudan okuyoruz: BGRA, önceden çarpılmış (premultiplied) alfa."""
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QImage
+    ds = _dib_section(hbm)
+    if ds is None or not ds.dsBm.bmBits or ds.dsBm.bmBitsPixel != 32:
+        img = QImage.fromHBITMAP(hbm)                  # 32 bit DIB değilse Qt'ye bırak
+        return img
+    w, h, stride = ds.dsBm.bmWidth, abs(ds.dsBm.bmHeight), ds.dsBm.bmWidthBytes
+    raw = ctypes.string_at(ds.dsBm.bmBits, stride * h)
+    has_alpha = any(raw[i] for i in range(3, len(raw), 4))
+    fmt = QImage.Format.Format_ARGB32_Premultiplied if has_alpha else QImage.Format.Format_RGB32
+    img = QImage(raw, w, h, stride, fmt).copy()        # copy: veri DeleteObject'ten sonra da kalsın
+    if ds.dsBmih.biHeight > 0:                          # satırlar alttan yukarı: düz çevir
+        img = img.flipped(Qt.Orientation.Vertical)
+    return img
+
+
+def _dib_section(hbm):
+    """HBITMAP bir DIB section ise bilgisi (DIBSECTION), değilse None."""
+    class BITMAP(ctypes.Structure):
+        _fields_ = [("bmType", ctypes.c_long), ("bmWidth", ctypes.c_long), ("bmHeight", ctypes.c_long),
+                    ("bmWidthBytes", ctypes.c_long), ("bmPlanes", ctypes.c_ushort),
+                    ("bmBitsPixel", ctypes.c_ushort), ("bmBits", ctypes.c_void_p)]
+
+    class BIH(ctypes.Structure):
+        _fields_ = [("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                    ("biPlanes", ctypes.c_ushort), ("biBitCount", ctypes.c_ushort),
+                    ("biCompression", ctypes.c_uint32), ("biSizeImage", ctypes.c_uint32),
+                    ("biXPelsPerMeter", ctypes.c_long), ("biYPelsPerMeter", ctypes.c_long),
+                    ("biClrUsed", ctypes.c_uint32), ("biClrImportant", ctypes.c_uint32)]
+
+    class DIBSECTION(ctypes.Structure):
+        _fields_ = [("dsBm", BITMAP), ("dsBmih", BIH), ("dsBitfields", ctypes.c_uint32 * 3),
+                    ("dshSection", ctypes.c_void_p), ("dsOffset", ctypes.c_uint32)]
+
+    ds = DIBSECTION()
+    gdi = ctypes.windll.gdi32
+    gdi.GetObjectW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+    if gdi.GetObjectW(ctypes.c_void_p(hbm), ctypes.sizeof(ds), ctypes.byref(ds)) == ctypes.sizeof(ds):
+        return ds
+    return None
+
+
+def shell_icon(path, px=48):
+    """Kabuğun simgesi (Store uygulamaları dahil) QPixmap olarak; olmazsa None."""
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QImage, QPixmap
+    try:
+        ptr = _shell_item(path, "{bcc18b79-ba16-442f-80c4-8a59c30c463b}")  # IShellItemImageFactory
+        if ptr is None:
+            return None
+
+        class SIZE(ctypes.Structure):
+            _fields_ = [("cx", ctypes.c_long), ("cy", ctypes.c_long)]
+
+        vtbl = ctypes.cast(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_void_p))[0],
+                           ctypes.POINTER(ctypes.c_void_p))
+        GetImage = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, SIZE, ctypes.c_int,
+                                      ctypes.POINTER(ctypes.c_void_p))(vtbl[3])
+        Release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])
+        hbm = ctypes.c_void_p()
+        hr = GetImage(ptr, SIZE(px, px), 0x4 | 0x1, ctypes.byref(hbm))     # ICONONLY | BIGGERSIZEOK
+        Release(ptr)
+        if hr != 0 or not hbm.value:
+            return None
+        try:
+            img = _dib_to_qimage(hbm.value)
+        finally:
+            ctypes.windll.gdi32.DeleteObject(ctypes.c_void_p(hbm.value))
+        if img is None or img.isNull():
+            return None
+        return QPixmap.fromImage(img)
+    except Exception:
+        return None

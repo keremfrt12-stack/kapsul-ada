@@ -23,7 +23,7 @@ import time
 from ctypes import wintypes
 from datetime import datetime
 
-from PyQt6.QtCore import QEasingCurve, QFileInfo, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation
+from PyQt6.QtCore import QEasingCurve, QFileInfo, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation
 from PyQt6.QtGui import QColor, QCursor, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import QApplication, QFileIconProvider, QMenu, QToolTip, QWidget
 
@@ -365,6 +365,59 @@ SHELL_EXE = {"startmenuexperiencehost.exe", "searchhost.exe", "shellexperienceho
              "searchapp.exe"}
 
 
+# --- Windows'un "gizli simgeler" paneli -------------------------------------------------
+# Windows 11 başka uygulamaların tepsi simgelerini okumaya izin vermiyor. Ama kendi çubuğu
+# gizliyken bile "Gizli simgeleri göster" düğmesine UI Automation ile basılabiliyor: panel tek
+# başına açılır, Windows çubuğu gizli kalır; biz de paneli kendi ⌃ düğmemizin üstüne taşırız.
+_uia = None
+_chev_cond = None
+
+
+def _uia_client():
+    global _uia, _chev_cond
+    if _uia is None:
+        import comtypes.client
+        try:
+            from comtypes.gen import UIAutomationClient as U
+        except ImportError:
+            comtypes.client.GetModule("UIAutomationCore.dll")
+            from comtypes.gen import UIAutomationClient as U
+        _uia = (comtypes.client.CreateObject(U.CUIAutomation, interface=U.IUIAutomation), U)
+        uia = _uia[0]
+        # dilden bağımsız: ⌃ düğmesi "SystemTrayIcon" kimlikli tek NormalButton
+        _chev_cond = uia.CreateAndCondition(
+            uia.CreatePropertyCondition(U.UIA_AutomationIdPropertyId, "SystemTrayIcon"),
+            uia.CreatePropertyCondition(U.UIA_ClassNamePropertyId, "SystemTray.NormalButton"))
+    return _uia
+
+
+def overflow_window():
+    return user32.FindWindowW("TopLevelWindowForOverflowXamlIsland", None) or 0
+
+
+def overflow_visible():
+    h = overflow_window()
+    return bool(h and user32.IsWindowVisible(h))
+
+
+def toggle_tray_overflow():
+    """Windows'un gizli simgeler panelini aç/kapat. Başarısızsa False."""
+    try:
+        uia, U = _uia_client()
+        tray = user32.FindWindowW("Shell_TrayWnd", None)
+        bridge = user32.FindWindowExW(tray, None, "Windows.UI.Composition.DesktopWindowContentBridge", None)
+        if not bridge:
+            return False
+        btn = uia.ElementFromHandle(bridge).FindFirst(U.TreeScope_Descendants, _chev_cond)
+        if not btn:
+            return False
+        btn.GetCurrentPattern(U.UIA_InvokePatternId).QueryInterface(U.IUIAutomationInvokePattern).Invoke()
+        return True
+    except Exception as e:
+        print("Gizli simgeler paneli açılamadı:", e)
+        return False
+
+
 def window_class(h):
     buf = ctypes.create_unicode_buffer(256)
     user32.GetClassNameW(h, buf, 256)
@@ -387,7 +440,13 @@ class Taskbar(QWidget):
         self.setMouseTracking(True)
         self.provider = QFileIconProvider()
         self.icons = {}
+        if not os.path.exists(PINS_PATH):          # ilk açılış: Windows'un sabitlediklerini aynen al
+            save_json(PINS_PATH, T.native_pins())
         self.pins = [p for p in load_json(PINS_PATH, []) if isinstance(p, str)]
+        self._keys = {}                            # yol -> uygulama anahtarı (önbellek)
+        self._names = {}
+        self.peeking = False                       # ⌃: Windows çubuğu geçici olarak açık
+        self._peek_until = 0.0
         self.windows = []
         self.groups = []
         self.hits = []
@@ -457,6 +516,9 @@ class Taskbar(QWidget):
             return
         if abs(self.off - target) < 0.001:
             return
+        if target > 0:
+            QToolTip.hideText()
+            self.hover = None
         self.slide.stop()
         self.slide.setStartValue(self.off)
         self.slide.setEndValue(float(target))
@@ -483,7 +545,83 @@ class Taskbar(QWidget):
         sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
         return r.left <= 0 and r.top <= 0 and r.right >= sw and r.bottom >= sh
 
+    def open_tray(self):
+        """Gizli simgeler panelini aç ve bu çubuğun ⌃ düğmesinin üstüne yerleştir."""
+        was_open = overflow_visible()
+        if not toggle_tray_overflow():
+            self.peek_native()                     # eski yol: Windows çubuğunu geçici göster
+            return
+        if was_open:
+            return                                 # ikinci tık paneli kapatır
+        self._tray_tries = 0
+        QTimer.singleShot(40, self.place_overflow)
+
+    def place_overflow(self):
+        h = overflow_window()
+        if not h or not user32.IsWindowVisible(h):
+            self._tray_tries += 1
+            if self._tray_tries == 10:             # açılmadıysa (durum karıştıysa) bir kez daha bas
+                toggle_tray_overflow()
+            if self._tray_tries < 25:
+                QTimer.singleShot(40, self.place_overflow)
+            return
+        r = wintypes.RECT()
+        user32.GetWindowRect(h, ctypes.byref(r))   # fiziksel piksel (süreç DPI farkında)
+        w, hh = r.right - r.left, r.bottom - r.top
+        dpr = self.devicePixelRatioF()
+        tr = getattr(self, "_tray_rect", None)
+        c = self.mapToGlobal(tr.center().toPoint()) if tr is not None else self.geometry().center()
+        top = self.mapToGlobal(QPoint(0, 0)).y()
+        scr = QApplication.primaryScreen().geometry()
+        x = int(c.x() * dpr - w / 2)
+        x = max(int(scr.left() * dpr) + 8, min(x, int(scr.right() * dpr) - w - 8))
+        y = int(top * dpr - hh - 10 * dpr)
+        user32.SetWindowPos(h, 0, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010)   # NOSIZE|NOZORDER|NOACTIVATE
+        user32.SetForegroundWindow(h)              # dışarı tıklayınca Windows kendisi kapatsın
+
+    def peek_native(self):
+        """Sistem simgeleri (OneDrive, pil, arka plan uygulamaları) Windows'un kendi çubuğunda:
+        onu geçici olarak göster, bu çubuğu aşağı kaydır."""
+        if not _native_hidden:
+            return
+        self.peeking = True
+        self._peek_until = time.monotonic() + 2.0
+        self._peek_prev = int(user32.GetForegroundWindow() or 0)
+        for h in native_bars():
+            user32.ShowWindow(h, SW_SHOW)
+        self.slide_to(1.0)
+        # Windows çubuğu "otomatik gizle"de: Win+B onu açar ve sistem simgeleri alanına odaklar
+        QTimer.singleShot(80, lambda: send_keys(VK_LWIN, ord("B")))
+
+    def check_peek(self):
+        """Fare Windows çubuğundan ve açtığı menülerden uzaklaşınca tekrar gizle."""
+        pos = QCursor.pos()
+        g = QApplication.primaryScreen().geometry()
+        near = pos.y() >= g.bottom() - 70
+        bars = native_bars()
+        shell_pid = window_pid(bars[0]) if bars else 0
+        fg = user32.GetForegroundWindow()
+        # gerçek bir menü / panel açık mı (taşma paneli, tepsi menüsü)? Yalnızca çubukta klavye
+        # odağı olması (Win+B'nin bıraktığı) beklemek için sebep değil.
+        shell_menu = (bool(fg) and window_pid(fg) == shell_pid
+                      and window_class(fg) not in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd"))
+        now = time.monotonic()
+        if near or shell_menu:
+            self._peek_until = max(self._peek_until, now + 1.2)
+        if now < self._peek_until:
+            return
+        self.peeking = False
+        enforce_native_hidden()
+        self._hide_at = now + 0.7
+        prev = getattr(self, "_peek_prev", 0)                     # odak gizli çubukta kalmasın
+        if fg and window_class(fg) in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd") \
+                and prev and user32.IsWindow(prev):
+            bring_front(prev)
+
     def check_autohide(self):
+        if self.peeking:
+            self.check_peek()
+            return
         enforce_native_hidden()
         if not self.autohide or not self.isVisible():
             if self.off > 0:
@@ -494,7 +632,7 @@ class Taskbar(QWidget):
         at_edge = pos.y() >= g.bottom() - 1 and g.left() <= pos.x() <= g.right()
         over = self.geometry().contains(pos) and self.off < 0.5
         now = time.monotonic()
-        if at_edge or over or self._menu_open or not self.app_in_front():
+        if at_edge or over or self._menu_open or overflow_visible() or not self.app_in_front():
             self._hide_at = now + 0.7                # fare ayrılınca biraz bekle
             self.slide_to(0.0)
         elif now >= self._hide_at:
@@ -557,6 +695,18 @@ class Taskbar(QWidget):
         if m != self._prefs_mtime:
             self._prefs_mtime = m
             self.apply_prefs()
+        try:
+            pm = os.path.getmtime(PINS_PATH)
+        except Exception:
+            pm = 0.0
+        if pm != getattr(self, "_pins_mtime", None):            # ayarlardan sabitleme değişti
+            first = getattr(self, "_pins_mtime", None) is None
+            self._pins_mtime = pm
+            if not first:
+                self.pins = [p for p in load_json(PINS_PATH, []) if isinstance(p, str)]
+                self.icons.clear()
+                self._sig = None
+                self.refresh()
         fs = ISL.foreground_is_fullscreen(int(self.winId())) if HAS_MEDIA else False
         if fs and self.isVisible():
             self.hide()
@@ -570,20 +720,17 @@ class Taskbar(QWidget):
         groups = []
         index = {}
         for p in self.pins:                                    # önce sabitlenenler, sırasıyla
-            key = os.path.normcase(os.path.abspath(p))
+            key = self.key_of(p)
+            if not key or key in index:
+                continue
             index[key] = len(groups)
             groups.append({"key": key, "path": p, "pinned": True, "wins": []})
         for h, exe, title in wins:
-            target = exe or f"hwnd:{h}"
-            key = os.path.normcase(target)
-            if key.endswith("applicationframehost.exe"):       # UWP: her pencere ayrı
+            if not exe or exe.lower().endswith("applicationframehost.exe"):   # UWP: her pencere ayrı
                 key = f"hwnd:{h}"
+            else:
+                key = self.key_of(exe)                         # .lnk / Store sabitiyle eşleşir
             gi = index.get(key)
-            if gi is None:
-                for i, g in enumerate(groups):                 # .lnk sabiti çalışan exe ile eşleşsin
-                    if g["pinned"] and g.get("target") == key:
-                        gi = i
-                        break
             if gi is None:
                 gi = len(groups)
                 index[key] = gi
@@ -600,6 +747,20 @@ class Taskbar(QWidget):
             if int(self.content_width()) + 2 != self.width():
                 self.place()
             self.update()
+
+    def key_of(self, path):
+        k = self._keys.get(path)
+        if k is None:
+            k = T.app_key(path)
+            self._keys[path] = k
+        return k
+
+    def name_of(self, path):
+        n = self._names.get(path)
+        if n is None:
+            n = T.shell_display_name(path) if path else "Uygulama"
+            self._names[path] = n
+        return n
 
     def media_sig(self):
         if not self.media:
@@ -631,6 +792,9 @@ class Taskbar(QWidget):
         pm = None
         if key.startswith("hwnd:") and g["wins"]:
             pm = window_icon(g["wins"][0][0])
+        elif g["path"] and (g["path"].lower().startswith(T.APPS_PREFIX.lower())
+                            or g["path"].lower().endswith(".lnk")):
+            pm = T.shell_icon(g["path"], px * 2)
         elif g["path"] and package_logo(g["path"], px):
             pm = QPixmap(package_logo(g["path"], px))
         elif g["path"]:
@@ -657,7 +821,7 @@ class Taskbar(QWidget):
         w = PAD + 40 + 6 + PITCH * len(self.groups) + 10
         if self.has_media():
             w += 1 + 10 + 30 + 4 + 28 + 6
-        w += 1 + 8 + 30 + 30 + 8 + 62 + PAD
+        w += 1 + 6 + 26 + 2 + 30 + 30 + 8 + 62 + PAD
         return w
 
     # --- çizim ---
@@ -747,7 +911,18 @@ class Taskbar(QWidget):
 
         # ağ, ses, saat
         divider()
-        x += 1 + 8
+        x += 1 + 6
+        tr = QRectF(x, cy - 15, 26, 30)                          # ⌃: sistem simgeleri
+        hot(tr, "tray")
+        self._tray_rect = QRectF(tr)
+        pen = QPen(QColor(255, 255, 255, 220), 1.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        tc = tr.center()
+        p.drawPolyline([QPointF(tc.x() - 5, tc.y() + 2.5), QPointF(tc.x(), tc.y() - 2.5),
+                        QPointF(tc.x() + 5, tc.y() + 2.5)])
+        x += 26 + 2
         nr = QRectF(x, cy - 15, 30, 30)
         hot(nr, "quick")
         self.draw_wifi(p, nr.center().x(), cy + 1)
@@ -799,12 +974,15 @@ class Taskbar(QWidget):
             QToolTip.hideText()
         if h and h[0] == "app":
             g = self.groups[h[1]]
-            tip = g["wins"][0][1] if g["wins"] else os.path.splitext(os.path.basename(g["path"]))[0]
+            tip = g["wins"][0][1] if g["wins"] else self.name_of(g["path"])
             if len(g["wins"]) > 1:
                 tip += f"  (+{len(g['wins']) - 1})"
             QToolTip.showText(e.globalPosition().toPoint(), tip, self)
+        elif h and h[0] == "tray":
+            QToolTip.showText(e.globalPosition().toPoint(), "Gizli simgeler", self)
 
     def leaveEvent(self, e):
+        QToolTip.hideText()                       # fare çıkınca ipucu takılı kalmasın
         self.hover = None
         self.pressed = None
         self.update()
@@ -832,6 +1010,8 @@ class Taskbar(QWidget):
             send_keys(VK_LWIN, ord("A"))
         elif kind == "clock":
             send_keys(VK_LWIN, ord("N"))
+        elif kind == "tray":
+            self.open_tray()
         elif kind == "playpause" and self.media:
             self.media.command("toggle")
             self.update()
@@ -856,6 +1036,12 @@ class Taskbar(QWidget):
     def launch(self, path):
         if not path:
             return
+        if path.lower().startswith(T.APPS_PREFIX.lower()):     # Store uygulaması
+            try:
+                os.startfile(path)
+            except Exception as e:
+                print("Açılamadı:", e)
+            return
         try:
             if path.lower().endswith(".exe"):
                 subprocess.Popen([path], cwd=os.path.dirname(path) or None)
@@ -870,7 +1056,7 @@ class Taskbar(QWidget):
     def app_menu(self, gi, pos):
         g = self.groups[gi]
         m = QMenu(self)
-        name = os.path.splitext(os.path.basename(g["path"]))[0] if g["path"] else "Uygulama"
+        name = self.name_of(g["path"])
         new = m.addAction(f"Yeni pencere: {name}") if g["path"] else None
         pin = None
         if g["path"] and not g["key"].startswith("hwnd:"):
@@ -886,8 +1072,7 @@ class Taskbar(QWidget):
             self.launch(g["path"])
         elif ch == pin:
             if g["pinned"]:
-                self.pins = [p for p in self.pins
-                             if os.path.normcase(os.path.abspath(p)) != g["key"]]
+                self.pins = [p for p in self.pins if self.key_of(p) != g["key"]]
             else:
                 self.pins.append(g["path"])
             save_json(PINS_PATH, self.pins)
@@ -934,8 +1119,6 @@ if __name__ == "__main__":
         _log = open(os.path.join(HERE, "gorev_cubugu.log"), "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stdout or _log
         sys.stderr = sys.stderr or _log
-        import faulthandler
-        faulthandler.enable(_log)
         print("---", datetime.now().strftime("%d.%m.%Y %H:%M:%S"), "başladı")
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)

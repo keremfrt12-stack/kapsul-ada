@@ -2,7 +2,7 @@
 
 Windows için ekranın üstünde duran, saat, hava durumu, müzik ve bildirimleri gösteren yarı saydam, buzlu cam görünümlü bir "ada"; altta da aynı camdan yüzen bir **görev çubuğu**. Ada fareyle üstüne gelince açılır, sayfalar arasında üstteki sekmelerle ya da tekerlekle gezilir. İstersen yüzen bir **kapsül**, istersen ekranın üst kenarına yapışan bir **çentik** olarak kullanabilirsin.
 
-> **Beta (v0.2).** Şimdilik yalnızca geliştiricinin bilgisayarında denendi. Hata bulursan [Issues](../../issues) bölümüne yaz.
+> **Beta (v0.3).** Şimdilik yalnızca geliştiricinin bilgisayarında denendi. Hata bulursan [Issues](../../issues) bölümüne yaz.
 
 <!-- Buraya kısa bir demo ekle (docs/demo.gif), sonra aşağıdaki satırı aç: -->
 <!-- ![Demo](docs/demo.gif) -->
@@ -11,7 +11,7 @@ Windows için ekranın üstünde duran, saat, hava durumu, müzik ve bildirimler
 
 - **Saat ve hava durumu:** Konumunu kendisi bulur, hava durumunu MGM'den (Meteoroloji Genel Müdürlüğü) alır, MGM'ye ulaşılamazsa Open-Meteo'yu kullanır. Konum ve hava durumu varsayılan olarak 15 dakikada bir yenilenir, süre ayarlardan değiştirilebilir.
 - **Müzik:** Windows'un medya oturumunu izler (Spotify, tarayıcı vb.). Büyük albüm kapağı, şarkı adı, sanatçı, önceki/oynat/sonraki düğmeleri ve tıklayınca şarkıda ileri-geri saran dalgalı ilerleme çizgisi vardır. Albüm kapağının rengi adanın camına yansıtılabilir.
-- **Görev çubuğu:** Ekranın altında yüzen, adayla aynı camdan görev çubuğu. Sabitlenen ve açık uygulamalar (Microsoft Store uygulamaları kendi logolarıyla), çalan şarkı, ağ, ses ve saat. Bir uygulama tam ekran ya da büyütülmüşken aşağı kayar, fareyi ekranın en altına götürünce geri gelir. İstersen Windows'un kendi görev çubuğunu gizler; uygulama kapanınca geri getirir.
+- **Görev çubuğu:** Ekranın altında yüzen, adayla aynı camdan görev çubuğu. Sabitlenen ve açık uygulamalar (Microsoft Store uygulamaları kendi logolarıyla), çalan şarkı, ağ, ses ve saat. İlk açılışta Windows görev çubuğuna sabitlediğin uygulamaları aynı sırayla alır; Ayarlar'dan uygulama ekleyip çıkarabilir, sürükleyerek sıralayabilirsin. Saatin yanındaki ⌃ düğmesi Windows'un gizli simgeler panelini (WhatsApp, güvenlik vb.) açar. Bir uygulama tam ekran ya da büyütülmüşken aşağı kayar, fareyi ekranın en altına götürünce geri gelir. İstersen Windows'un kendi görev çubuğunu gizler; uygulama kapanınca geri getirir.
 - **Bildirimler:** Windows bildirimlerini başlık, mesaj ve uygulama logosuyla gösterir.
 - **Şarj animasyonu:** Şarj takılınca kısa bir animasyon oynar.
 - **Sistem durumu:** İşlemci, bellek, disk ve ağ kullanımı.

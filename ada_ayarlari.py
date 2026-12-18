@@ -19,9 +19,9 @@ import sys
 
 from PyQt6.QtCore import (QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer,
                           pyqtProperty, pyqtSignal)
-from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPixmap
+from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap
 from PyQt6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication, QButtonGroup,
-                             QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                             QDialog, QFileIconProvider, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea, QSlider,
                              QStackedWidget, QVBoxLayout, QWidget)
 
@@ -47,6 +47,7 @@ ALL_TABS = [("main", "Ana sayfa (saat, hava, müzik)"), ("sys", "Sistem durumu")
             ("clip", "Pano geçmişi"), ("vol", "Ses karıştırıcı")]
 
 TASKBAR_SCRIPT = os.path.join(HERE, "gorev_cubugu.py")
+PINS_PATH = os.path.join(HERE, "gorev_sabit.json")   # görev çubuğuna sabitlenen uygulamalar
 
 # kenar çubuğu: (ikon, ad)
 NAV = [("gear", "Genel"), ("pomo", "Pomodoro"), ("notes", "Notlar"), ("look", "Görünüm"),
@@ -403,6 +404,73 @@ def make_row(title, desc, control=None):
     if control is not None:
         h.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
     return row
+
+
+class AppPicker(QDialog):
+    """Başlat menüsündeki uygulamaları listeler; aranabilir, birden fazla seçilebilir."""
+
+    def __init__(self, parent, provider, existing):
+        super().__init__(parent)
+        self.setObjectName("picker")
+        self.setWindowTitle("Görev çubuğuna uygulama ekle")
+        self.resize(420, 540)
+        self.setStyleSheet("#picker { background: #141922; }")
+        self.chosen = []
+        have = {os.path.normcase(os.path.normpath(x)) for x in existing}
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 18, 18, 18)
+        lay.setSpacing(12)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Uygulama ara…")
+        self.search.textChanged.connect(self.filter)
+        lay.addWidget(self.search)
+        self.list = QListWidget()
+        self.list.setIconSize(QSize(24, 24))
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        for name, path in T.scan_start_menu():
+            if os.path.normcase(os.path.normpath(path)) in have:
+                continue
+            it = QListWidgetItem(T.file_icon(provider, path), name)
+            it.setData(Qt.ItemDataRole.UserRole, path)
+            self.list.addItem(it)
+        self.list.itemDoubleClicked.connect(lambda it: self.finish([it]))
+        lay.addWidget(self.list, 1)
+        browse = QPushButton("Dosya seç…")
+        browse.clicked.connect(self.browse)
+        cancel = QPushButton("İptal")
+        cancel.clicked.connect(self.reject)
+        add = QPushButton("Ekle")
+        add.setObjectName("primary")
+        add.clicked.connect(lambda: self.finish(self.list.selectedItems()))
+        for b in (browse, cancel, add):
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+        row = QHBoxLayout()
+        row.addWidget(browse)
+        row.addStretch(1)
+        row.addWidget(cancel)
+        row.addWidget(add)
+        lay.addLayout(row)
+        self.search.setFocus()
+
+    def filter(self, text):
+        t = text.lower().strip()
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            it.setHidden(t not in it.text().lower())
+
+    def finish(self, items):
+        self.chosen = [it.data(Qt.ItemDataRole.UserRole) for it in items]
+        if self.chosen:
+            self.accept()
+
+    def browse(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Uygulama seç", "", "Uygulamalar (*.exe *.lnk);;Tüm dosyalar (*.*)")
+        if path:
+            self.chosen = [os.path.normpath(path)]
+            self.accept()
 
 
 def hbox(*widgets, spacing=8):
@@ -1288,11 +1356,103 @@ class Ayarlar(QWidget):
                           "Bir uygulama tam ekran ya da büyütülmüşken çubuk aşağı kayar; fareyi en alta "
                           "götürünce geri gelir.", self.cb_tb_autohide))
         lay.addWidget(card)
-        lay.addWidget(self.hint("Sabitlemek için bir uygulamanın simgesine sağ tıkla. "
-                                "Başlat düğmesi, saat ve ses simgeleri Windows'un kendi "
-                                "menülerini açar."))
+
+        self.section(lay, "Sabitlenen uygulamalar")
+        self.icon_provider = QFileIconProvider()
+        self.pin_list = QListWidget()
+        self.pin_list.setIconSize(QSize(24, 24))
+        self.pin_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.pin_list.setMinimumHeight(220)
+        self.pin_list.model().rowsMoved.connect(self.save_pins)
+        self.pin_list.itemSelectionChanged.connect(self.pin_sel_changed)
+        lay.addWidget(self.pin_list)
+        self.btn_pin_add = QPushButton("+  Uygulama ekle")
+        self.btn_pin_add.setObjectName("primary")
+        self.btn_pin_add.clicked.connect(self.add_pins)
+        self.btn_pin_import = QPushButton("Windows görev çubuğundan al")
+        self.btn_pin_import.clicked.connect(self.import_native_pins)
+        self.btn_pin_del = QPushButton("Kaldır")
+        self.btn_pin_del.setObjectName("danger")
+        self.btn_pin_del.clicked.connect(self.remove_pins)
+        for b in (self.btn_pin_add, self.btn_pin_import, self.btn_pin_del):
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+        row = QHBoxLayout()
+        row.addWidget(self.btn_pin_add)
+        row.addWidget(self.btn_pin_import)
+        row.addStretch(1)
+        row.addWidget(self.btn_pin_del)
+        lay.addLayout(row)
+        lay.addWidget(self.hint("Sürükleyerek sırayı değiştirebilirsin; görev çubuğu hemen güncellenir. "
+                                "Çubukta bir simgeye sağ tıklayarak da sabitleyip kaldırabilirsin."))
         lay.addStretch(1)
+        self.fill_pins()
         self.refresh_taskbar_state()
+
+    # ----- sabitlenen uygulamalar -----
+    def fill_pins(self):
+        pins = load_json(PINS_PATH, [])
+        pins = [p for p in pins if isinstance(p, str)] if isinstance(pins, list) else []
+        self.pin_list.blockSignals(True)
+        self.pin_list.clear()
+        for p in pins:
+            store = p.lower().startswith(T.APPS_PREFIX.lower())
+            pm = T.shell_icon(p, 48) if (store or p.lower().endswith(".lnk")) else None
+            icon = QIcon(pm) if pm is not None else T.file_icon(self.icon_provider, p)
+            it = QListWidgetItem(icon, T.shell_display_name(p))
+            it.setData(Qt.ItemDataRole.UserRole, p)
+            if not store and not os.path.exists(p):
+                it.setText(it.text() + "  (bulunamadı)")
+            it.setToolTip(p)
+            self.pin_list.addItem(it)
+        self.pin_list.blockSignals(False)
+        if not pins:
+            it = QListWidgetItem("Henüz sabitlenen uygulama yok. “Uygulama ekle” ile başla.")
+            it.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.pin_list.addItem(it)
+        self.pin_sel_changed()
+
+    def current_pins(self):
+        out = []
+        for i in range(self.pin_list.count()):
+            p = self.pin_list.item(i).data(Qt.ItemDataRole.UserRole)
+            if p:
+                out.append(p)
+        return out
+
+    def save_pins(self, *_):
+        save_json(PINS_PATH, self.current_pins())
+        self.toast("Görev çubuğu güncellendi")
+
+    def pin_sel_changed(self):
+        self.btn_pin_del.setEnabled(bool(self.pin_list.selectedItems()))
+
+    def add_pins(self):
+        dlg = AppPicker(self, self.icon_provider, self.current_pins())
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        pins = T.merge_pins(self.current_pins(), dlg.chosen)   # aynı uygulama iki kez eklenmesin
+        save_json(PINS_PATH, pins)
+        self.fill_pins()
+        self.toast("Görev çubuğuna eklendi")
+
+    def import_native_pins(self):
+        """Windows görev çubuğuna sabitlenenleri, Windows'taki sırasıyla başa al."""
+        native = T.native_pins()
+        if not native:
+            self.toast("Windows görev çubuğunda sabitlenen uygulama bulunamadı.", ok=False)
+            return
+        before = len(self.current_pins())
+        pins = T.merge_pins(native, self.current_pins())
+        save_json(PINS_PATH, pins)
+        self.fill_pins()
+        added = len(pins) - before
+        self.toast(f"{added} uygulama eklendi" if added > 0 else "Hepsi zaten ekliydi; sıra Windows'a göre güncellendi")
+
+    def remove_pins(self):
+        gone = {it.data(Qt.ItemDataRole.UserRole) for it in self.pin_list.selectedItems()}
+        save_json(PINS_PATH, [p for p in self.current_pins() if p not in gone])
+        self.fill_pins()
+        self.toast("Kaldırıldı")
 
     def taskbar_running(self):
         st = app_status()

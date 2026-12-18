@@ -28,6 +28,7 @@ ARGS = [
     "--add-data", os.path.join(HERE, "DinamikAda.png") + os.pathsep + ".",
     "--hidden-import", "ada_ayarlari", "--hidden-import", "gorev_cubugu",
     "--hidden-import", "island_qt", "--hidden-import", "comtypes.stream",
+    "--hidden-import", "comtypes.gen.UIAutomationClient", "--collect-submodules", "comtypes.gen",
     "--exclude-module", "numpy", "--exclude-module", "tkinter",
     "--exclude-module", "PyQt6.QtWebEngineCore", "--exclude-module", "PyQt6.QtQml",
     "--exclude-module", "PyQt6.QtQuick",

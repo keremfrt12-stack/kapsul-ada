@@ -42,8 +42,8 @@ def redirect_output():
         return
     sys.stdout = sys.stdout or log
     sys.stderr = sys.stderr or log
-    import faulthandler
-    faulthandler.enable(log)
+    # faulthandler burada kullanılmıyor: Windows'un dosya penceresi ve kabuk simgeleri içeride
+    # kendi yakaladığı COM hataları üretir, faulthandler bunları ölümcül sanıp günlüğü doldurur.
     print("---", datetime.now().strftime("%d.%m.%Y %H:%M:%S"), "başladı", " ".join(sys.argv[1:]))
 
 
@@ -155,14 +155,26 @@ def run_main():
 
     island = ISL.Island()
     island.show()
-    state = {"bar": None, "mtime": None}
+    state = {"bar": None, "mtime": None, "t0": __import__("time").monotonic(), "waited": False}
+
+    def shell_ready():
+        """Windows açılırken bu uygulama Gezgin'den önce başlayabilir: çubuğu gizlemeden önce
+        Windows görev çubuğunun oluşmasını bekle (en fazla 60 sn)."""
+        if G.native_bars():
+            return True
+        if __import__("time").monotonic() - state["t0"] > 60:
+            return True
+        if not state["waited"]:
+            state["waited"] = True
+            print("Windows görev çubuğu henüz yok, bekleniyor…")
+        return False
 
     def sync():
         try:
             m = os.path.getmtime(PREFS_PATH)
         except Exception:
             m = 0.0
-        if m == state["mtime"]:
+        if m == state["mtime"] and not state.get("pending"):
             return
         state["mtime"] = m
         d = load_prefs()
@@ -175,12 +187,22 @@ def run_main():
             return
         want = bool(d.get("taskbar_on", True))
         bar = state["bar"]
+        state["pending"] = False
         if want and bar is None:
+            if not shell_ready():
+                state["pending"] = True                # bir sonraki saniye tekrar dene
+                return
             state["bar"] = G.Taskbar(media=island.media, embedded=True)
             state["bar"].show()
+            print("Görev çubuğu açıldı. Windows çubuğu gizli:", G._native_hidden,
+                  "| bulunan Windows çubuğu:", len(G.native_bars()))
         elif not want and bar is not None:
             bar.shutdown()
             state["bar"] = None
+            print("Görev çubuğu kapatıldı (ayar).")
+        elif not want and bar is None and state.get("logged_off") is None:
+            state["logged_off"] = True
+            print("Görev çubuğu ayarlardan kapalı; yalnızca ada çalışıyor.")
         set_autostart(bool(d.get("autostart", True)))
         write_status(taskbar=state["bar"] is not None, started=datetime.now().isoformat(timespec="seconds"))
 
