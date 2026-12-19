@@ -1,4 +1,4 @@
-# Dinamik Ada v1.0
+# Dinamik Ada v1.1
 """Dinamik Ada: ada ve görev çubuğu tek uygulamada.
 
 Çalıştırma:
@@ -380,7 +380,14 @@ def run_main():
     from PyQt6.QtCore import QTimer
     from PyQt6.QtGui import QFont
     from PyQt6.QtWidgets import QApplication
-    import gorev_cubugu as G
+
+    class _LazyG:
+        """Eski Python görev çubuğu: Rust çubuk varken hiç yüklenmez (açılışta ~1,5 sn kazanç)."""
+        def __getattr__(self, name):
+            import gorev_cubugu
+            return getattr(gorev_cubugu, name)
+
+    G = _LazyG()
     print("Modüller yüklendi:", since_start())
 
     app = QApplication(sys.argv)

@@ -1,4 +1,4 @@
-// Dinamik Ada v1.0
+// Dinamik Ada v1.1
 // Hızlı ayarlar: Wi-Fi ağları ve Bluetooth cihazları (listele, bağlan, kes).
 // Sonuçlar JSON döner; ada kendi tasarımında gösterir.
 use serde_json::{json, Value};

@@ -1,4 +1,4 @@
-# Dinamik Ada v1.0
+# Dinamik Ada v1.1
 """İlk açılış karşılama ekranı: başlangıç, görev çubuğu ve ada şekli seçimi.
 Yalnızca bir kez gösterilir (ada_ayar.json -> welcome_done)."""
 import os

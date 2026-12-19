@@ -1,4 +1,4 @@
-# Dinamik Ada v1.0
+# Dinamik Ada v1.1
 """Dinamik Ada Ayarları: adanın ayarları için ayrı uygulama (modern arayüz).
 
 Çalıştırma:   python ada_ayarlari.py
@@ -21,7 +21,7 @@ import sys
 from PyQt6.QtCore import (QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer,
                           pyqtProperty, pyqtSignal)
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap
-from PyQt6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication, QButtonGroup,
+from PyQt6.QtWidgets import (QGridLayout, QAbstractButton, QAbstractItemView, QApplication, QButtonGroup,
                              QDialog, QFileIconProvider, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea, QSlider,
                              QStackedWidget, QVBoxLayout, QWidget)
@@ -530,6 +530,36 @@ class ShapeChoice(QAbstractButton):
         p.drawText(QRectF(0, h - 30, w, 24), Qt.AlignmentFlag.AlignCenter, self.label)
 
 
+class LogoChoice(QAbstractButton):
+    """Başlat simgesi seçimi: görev çubuğu camı üstünde logo ve adı."""
+
+    def __init__(self, key, label):
+        super().__init__()
+        self.key, self.label = key, label
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(112, 100)
+        self.setToolTip(label)
+
+    def paintEvent(self, e):
+        import ada_logolar as L
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        sel = self.isChecked()
+        hov = self.underMouse()
+        p.setPen(QPen(QColor(ACCENT_B) if sel else QColor(255, 255, 255, 60 if hov else 34), 2 if sel else 1))
+        p.setBrush(QColor(255, 255, 255, 10) if hov and not sel else QColor(0, 0, 0, 40))
+        p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 12, 12)
+        bar = QRectF(16, 12, w - 32, 50)                          # küçük görev çubuğu camı
+        p.setPen(QPen(QColor(255, 255, 255, 26), 1))
+        p.setBrush(QColor(14, 19, 28, 230))
+        p.drawRoundedRect(bar, 12, 12)
+        L.draw(p, self.key, bar.center().x(), bar.center().y(), 40)
+        p.setPen(QColor("#ffffff") if sel else QColor(255, 255, 255, 150))
+        p.drawText(QRectF(0, h - 32, w, 24), Qt.AlignmentFlag.AlignCenter, self.label)
+
+
 class Ayarlar(QWidget):
     def __init__(self):
         super().__init__()
@@ -835,6 +865,8 @@ class Ayarlar(QWidget):
             "pomo_sound": self.cb_sound.isChecked(),
             "glass_tint": self.sl_dark.value() / 100.0,
             "accent": self.cb_accent.isChecked(),
+            "greet_on": self.cb_greet.isChecked(),
+            "start_logo": next((k for k, b in self.logo_btns.items() if b.isChecked()), "win11"),
             "shape": "notch" if self.sh_notch.isChecked() else "capsule",
             "corner_radius": self.sl_rad.value(),
             "desk_on": self.cb_desk.isChecked(),
@@ -1204,6 +1236,10 @@ class Ayarlar(QWidget):
         self.sl_rad.valueChanged.connect(self.changed)
         card.add(make_row("Köşe yuvarlaklığı", "Az: daha keskin köşeler. Çok: daha yumuşak, hap gibi bir ada.",
                           self.slider_box(self.sl_rad, self.lb_rad)))
+        self.cb_greet = Toggle(bool(self.prefs.get("greet_on", True)))
+        self.cb_greet.toggled.connect(self.changed)
+        card.add(make_row("Açılışta merhaba", "Uygulama açılınca ada genişleyip el yazısıyla \"hoşgeldin\" yazar, "
+                          "sonra normal haline döner.", self.cb_greet))
         lay.addWidget(card)
 
         self.section(lay, "Albüm rengi")
@@ -1468,6 +1504,29 @@ class Ayarlar(QWidget):
                           "Bir uygulama tam ekran ya da büyütülmüşken çubuk aşağı kayar; fareyi en alta "
                           "götürünce geri gelir.", self.cb_tb_autohide))
         lay.addWidget(card)
+
+        import ada_logolar as L
+        self.section(lay, "Başlat simgesi")
+        lcard = Card()
+        lbox = QWidget()
+        grid = QGridLayout(lbox)
+        grid.setContentsMargins(18, 16, 18, 16)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(10)
+        self.logo_grp = QButtonGroup(self)
+        self.logo_grp.setExclusive(True)
+        cur = self.prefs.get("start_logo", L.DEFAULT)
+        self.logo_btns = {}
+        for i, (key, label) in enumerate(L.LOGOS):
+            b = LogoChoice(key, label)
+            b.setChecked(key == cur)
+            b.toggled.connect(self.changed)
+            self.logo_grp.addButton(b)
+            self.logo_btns[key] = b
+            grid.addWidget(b, i // 3, i % 3)
+        grid.setColumnStretch(3, 1)
+        lcard.add(lbox)
+        lay.addWidget(lcard)
 
         self.section(lay, "Sabitlenen uygulamalar")
         self.icon_provider = QFileIconProvider()

@@ -1,4 +1,4 @@
-# Dinamik Ada v1.0
+# Dinamik Ada v1.1
 import asyncio
 import ctypes
 import ctypes.wintypes
@@ -73,6 +73,9 @@ NOTIF = (380, 74)         # bildirim geldiğinde hali
 NOTIF_ICON = 46           # bildirimdeki logo / profil fotoğrafı boyutu
 SYS = (420, 124)          # sistem durumu ve uygulamalar paneli
 CHARGE = (230, 36)        # şarj takılınca küçük kapsül
+GREET = (300, 96)         # açılışta "hoşgeldin" yazılırken
+# selamlama zamanlaması (saniye): büyüme, yazılış, bekleme, sönme, küçülme
+G_GROW, G_WRITE0, G_WRITE, G_HOLD, G_FADE, G_SHRINK = 0.56, 0.32, 1.95, 0.80, 0.30, 0.48
 TAB_H = 40                # üstteki sekme çubuğunun yüksekliği
 BG_SIZE = (420, 280)      # (eski) arka plan resminin hazırlandığı en büyük boyut
 MAX_RAD = 26              # köşe yuvarlaklığı
@@ -1585,11 +1588,12 @@ def foreground_is_fullscreen(own_hwnd=0):
         u.GetClassNameW(hwnd, cls, 128)
         if cls.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
             return False
+        quns = ctypes.c_int(0)                 # Windows'un kendi tam ekran bilgisi (bildirimleri de susturur)
+        ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(quns))
+        if quns.value in (2, 3, 4):            # tam ekran uygulama, D3D tam ekran, sunum modu
+            return True
         u.IsZoomed.argtypes = [wintypes.HWND]
-        if u.IsZoomed(hwnd):
-            # büyütülmüş pencere tam ekran değildir (Windows çubuğu gizliyken ekranı kaplar ve
-            # Copilot gibi kendi başlığını çizen uygulamalarda başlık stili yoktur)
-            return False
+        zoomed = bool(u.IsZoomed(hwnd))
         r = wintypes.RECT()
         u.GetWindowRect(hwnd, ctypes.byref(r))
         mi = MONITORINFO()
@@ -1601,6 +1605,10 @@ def foreground_is_fullscreen(own_hwnd=0):
             return False
         exact = (r.left, r.top, r.right, r.bottom) == (m.left, m.top, m.right, m.bottom)
         has_caption = bool(u.GetWindowLongW(hwnd, -16) & 0x00C00000)
+        if zoomed:
+            # Büyütülmüş pencere ekran kenarından taşar ve tam ekran değildir (Copilot gibi başlıksız
+            # olanlar dahil). Büyütülmüşken tam ekrana geçen video ise ekranı birebir kaplar, başlığı yoktur.
+            return exact and not has_caption
         return exact or not has_caption      # tam ekran: ya tam ekran boyutunda ya da başlık çubuğu yok
     except Exception:
         return False
@@ -1909,6 +1917,7 @@ class Island(QWidget):
 
         self.w, self.h = SMALL
         self.tw, self.th = SMALL
+        self.greet = None                # açılış selamlaması başladığı an (sürerken)
         self.expanded = False
         self.art_key = None
         self.art_small = None
@@ -2237,6 +2246,138 @@ class Island(QWidget):
     def showEvent(self, e):
         super().showEvent(e)
         QTimer.singleShot(0, self.apply_glass)
+        if not hasattr(self, "_greet_done"):
+            self._greet_done = True
+            QTimer.singleShot(450, self.start_greet)
+        if not hasattr(self, "_snap_timer"):
+            self._snap_key = None
+            self._snap_timer = QTimer(self)
+            self._snap_timer.timeout.connect(self.save_boot_snapshot)
+            self._snap_timer.start(30000)
+            QTimer.singleShot(5000, self.save_boot_snapshot)
+
+    def sync_start_logo(self, d):
+        """Seçilen Başlat logosunu görev çubuğunun piksel boyutunda yazar (Rust çubuk okur)."""
+        try:
+            import ada_logolar as L
+            name = d.get("start_logo", L.DEFAULT)
+            dpr = QApplication.primaryScreen().devicePixelRatio()
+            folder = os.path.join(T.app_dir(), "simge_onbellek")
+            key = (name, dpr)
+            if key == getattr(self, "_logo_key", None) and os.path.exists(os.path.join(folder, "baslat_rs.bin")):
+                return
+            L.write_for_bar(folder, name, dpr)
+            self._logo_key = key
+        except Exception as e:
+            print("Başlat logosu yazılamadı:", e)
+
+    # --- açılış selamlaması ---
+    def start_greet(self):
+        """Açılışta ada genişler, içinde el yazısıyla "merhaba" yazılır, sonra normal haline döner."""
+        d = load_json(PREFS_PATH, {})
+        if isinstance(d, dict) and not d.get("greet_on", True):
+            return
+        if self.expanded or self.notif_cur or self.charging or not self.isVisible():
+            return
+        ok = ctypes.c_int(1)                    # Windows'ta animasyonlar kapalıysa yazılış yerine solma
+        ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(ok), 0)
+        self.greet_reduced = not ok.value
+        self.greet = time.monotonic()
+        self.set_target(GREET, G_GROW * 1000, QEasingCurve.Type.OutExpo)
+        self._greet_timer = QTimer(self)
+        self._greet_timer.timeout.connect(self.greet_tick)
+        self._greet_timer.start(15)
+
+    def greet_tick(self):
+        if self.greet is None:
+            return
+        if time.monotonic() - self.greet >= G_WRITE0 + G_WRITE + G_HOLD + G_FADE:
+            self.end_greet()
+        else:
+            self.update()
+
+    def end_greet(self, fast=False):
+        if self.greet is None:
+            return
+        self.greet = None
+        self._greet_timer.stop()
+        if not fast:
+            self.set_target(self.small_size(), G_SHRINK * 1000, QEasingCurve.Type.InOutCubic)
+        self.update()
+
+    def draw_greet(self, p, path, h):
+        import ada_merhaba
+        t = time.monotonic() - self.greet
+        if self.greet_reduced:
+            prog = 1.0
+            alpha = clamp01((t - G_WRITE0) / 0.3)
+        else:
+            x = clamp01((t - G_WRITE0) / G_WRITE)
+            prog = 0.5 - math.cos(math.pi * x) / 2     # kalem yavaş başlar, yavaş biter
+            alpha = 1.0
+        fade0 = G_WRITE0 + G_WRITE + G_HOLD
+        if t > fade0:
+            f = clamp01((t - fade0) / G_FADE)
+            alpha *= 1 - f * f
+        lift = 3.0 * clamp01((t - fade0) / G_FADE) if t > fade0 else 0.0
+        p.save()
+        p.setClipPath(path)
+        # yazı ince: arkadaki pencereler okunmasın diye selamlama boyunca cam biraz koyulaşır
+        dim = clamp01(t / G_GROW) * (1 - clamp01((t - fade0) / G_FADE) if t > fade0 else 1)
+        p.fillPath(path, QColor(8, 11, 18, int(120 * dim)))
+        if ada_merhaba.available():               # el yazısı görüntüsü ("hoşgeldin")
+            ada_merhaba.draw_image(p, W / 2, h / 2 - lift, min(78.0, h * 0.8), prog, alpha)
+        else:                                      # görüntü yoksa çizilen "merhaba"
+            ada_merhaba.draw(p, W / 2 + 2, h / 2 - 2 - lift, min(50.0, h * 0.64), prog, alpha)
+        p.restore()
+
+    def save_boot_snapshot(self):
+        """Kapalı adanın yazısız görüntüsünü kaydeder. Bilgisayar açılırken Rust görev çubuğu bunu
+        hemen gösterir; Python ve Qt yüklenince gerçek ada tam üstüne gelir."""
+        try:
+            if (self.expanded or self.notif_cur or self.charging or not self.isVisible()
+                    or abs(self.h - SMALL[1]) > 0.5 or abs(self.w - self.tw) > 0.5):
+                return
+            dpr = self.devicePixelRatioF()
+            m = 4                                        # kenar çizgisi için pay
+            x1 = (W - self.w) / 2
+            key = (self.x(), self.y(), round(self.w), round(self.h), ISLAND_SHAPE, GLASS_TINT, MAX_RAD, dpr)
+            if key == self._snap_key:
+                return
+            iw, ih = int(round((self.w + 2 * m) * dpr)), int(round((self.h + 2 * m) * dpr))
+            img = QImage(iw, ih, QImage.Format.Format_ARGB32_Premultiplied)
+            img.fill(Qt.GlobalColor.transparent)
+            img.setDevicePixelRatio(dpr)
+            p = QPainter(img)
+            p.setRenderHints(AA)
+            p.translate(m - x1, m)
+            self._snap_blank = True
+            try:
+                self.draw_island(p)
+            finally:
+                self._snap_blank = False
+                p.end()
+            self._rgn_key = None
+            u = ctypes.windll.user32
+            sw, sh = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+            px = int(round((self.x() + x1 - m) * dpr))
+            py = int(round((self.y() - m) * dpr))
+            ptr = img.constBits()
+            ptr.setsize(img.sizeInBytes())
+            data = bytes(ptr)
+            if len(data) != iw * ih * 4:
+                return
+            import struct
+            folder = os.path.join(T.app_dir(), "simge_onbellek")
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, "ada_rs.bin")
+            with open(path + ".tmp", "wb") as f:
+                f.write(struct.pack("<6i", px, py, iw, ih, sw, sh))
+                f.write(data)
+            os.replace(path + ".tmp", path)
+            self._snap_key = key
+        except Exception as e:
+            print("Açılış görüntüsü kaydedilemedi:", e)
 
     def apply_glass(self):
         """Cam Qt'nin yarı saydamlığıyla çizilir. Windows akrilik bulanıklığı bu tür (katmanlı)
@@ -2380,6 +2521,13 @@ class Island(QWidget):
         self.sync_region(x1, w, h, rad)
 
         T.paint_glass(p, path, rect, GLASS_TINT, self._blur_ok)
+        if getattr(self, "_snap_blank", False):     # açılış görüntüsü: yalnızca cam ve kenar
+            self.draw_border(p, path)
+            return
+        if self.greet is not None:
+            self.draw_greet(p, path, h)
+            self.draw_border(p, path)
+            return
 
         # albüm kapağından gelen renk: kapak tarafından (sol) sağa doğru solar, camın içine karışır
         if self.acc_a > 0.02 and not self.notif_cur and info["title"]:
@@ -2423,7 +2571,7 @@ class Island(QWidget):
             return
 
         small_a = clamp01((60 - h) / 10)
-        big_a = clamp01((h - 56) / 10)
+        big_a = clamp01((h - 56) / 10) if self.expanded else 0.0   # küçülürken sayfa belirmesin
 
         # --- küçük hal ---
         if small_a > 0:
@@ -3520,6 +3668,7 @@ class Island(QWidget):
         d = load_json(PREFS_PATH, {})
         if not isinstance(d, dict):
             return
+        self.sync_start_logo(d)
         try:
             new_rad = max(8, min(40, int(d.get("corner_radius", MAX_RAD))))
         except (TypeError, ValueError):
@@ -4026,9 +4175,11 @@ class Island(QWidget):
         self.w, self.h = v.width(), v.height()
         self.update()
 
-    def set_target(self, size):
+    def set_target(self, size, ms=None, curve=None):
         self.tw, self.th = size
         self.anim.stop()
+        self.anim.setDuration(int(ms or DURATION * 1000))
+        self.anim.setEasingCurve(curve or QEasingCurve.Type.OutCubic)
         self.anim.setStartValue(QSizeF(self.w, self.h))
         self.anim.setEndValue(QSizeF(size[0], size[1]))
         self.anim.start()
@@ -4123,7 +4274,7 @@ class Island(QWidget):
 
         if self.notif_cur and now > self.notif_until:
             self.notif_cur = None
-        if not self.notif_cur:
+        if not self.notif_cur and self.greet is None:
             try:
                 self.show_notification(self.notifs.queue.get_nowait(), now)
             except queue.Empty:
@@ -4131,7 +4282,9 @@ class Island(QWidget):
 
         pos = QCursor.pos()
         geo = self.geometry()
-        if self.notif_cur:
+        if self.greet is not None:
+            bw, bh = GREET
+        elif self.notif_cur:
             bw, bh = NOTIF
         elif self.charging:
             bw, bh = CHARGE
@@ -4143,7 +4296,11 @@ class Island(QWidget):
         top = geo.y()
         inside = left <= pos.x() <= left + bw and top <= pos.y() <= top + bh
 
-        if self.notif_cur:
+        if self.greet is not None and inside:
+            self.end_greet(fast=True)                      # fare geldi: selamlamayı kes, adayı aç
+        if self.greet is not None:
+            want = (self.tw, self.th)
+        elif self.notif_cur:
             if inside:                      # fare üstündeyken bildirim biraz daha kalsın
                 self.notif_until = max(self.notif_until, now + 1.5)
             want = NOTIF

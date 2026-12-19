@@ -1,4 +1,4 @@
-// Dinamik Ada v1.0
+// Dinamik Ada v1.1
 // Dosyalar, saat ve günlük: Python tarafıyla aynı ada_ayar.json / gorev_sabit.json dosyaları.
 use std::io::Write;
 use std::path::Path;

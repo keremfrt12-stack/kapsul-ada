@@ -1,4 +1,4 @@
-# Dinamik Ada v1.0
+# Dinamik Ada v1.1
 """Masaüstü saati ve bileşenleri: büyük saat, tarih, hava durumu ve isteğe bağlı sistem kartı.
 Duvar kâğıdının hemen üstünde, pencerelerin arkasında durur; Win+D ile de görünür kalır."""
 import ctypes

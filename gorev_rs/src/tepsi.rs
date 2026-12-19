@@ -1,4 +1,4 @@
-// Dinamik Ada v1.0
+// Dinamik Ada v1.1
 // "Gizli simgeler" paneli (Python: gorev_cubugu.toggle_tray_overflow / place_overflow).
 // Windows 11 başka uygulamaların tepsi simgelerini okumaya izin vermiyor; ama kendi çubuğu
 // gizliyken bile "Gizli simgeleri göster" düğmesine UI Automation ile basılabiliyor.

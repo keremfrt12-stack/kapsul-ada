@@ -1,4 +1,4 @@
-# Dinamik Ada v1.0
+# Dinamik Ada v1.1
 """Dinamik Ada'yı yeniden derler: uygulama\\DinamikAda\\DinamikAda.exe
 
 Kullanım (bu klasörde):   python derle.py
@@ -27,8 +27,9 @@ ARGS = [
     "--distpath", OUT, "--workpath", WORK, "--specpath", WORK,
     "--collect-submodules", "winrt",
     "--add-data", os.path.join(HERE, "DinamikAda.png") + os.pathsep + ".",
+    "--add-data", os.path.join(HERE, "ada_hosgeldin.png") + os.pathsep + ".",
     "--hidden-import", "ada_ayarlari", "--hidden-import", "gorev_cubugu",
-    "--hidden-import", "island_qt", "--hidden-import", "comtypes.stream", "--hidden-import", "ada_karsilama", "--hidden-import", "ada_masaustu",
+    "--hidden-import", "island_qt", "--hidden-import", "comtypes.stream", "--hidden-import", "ada_karsilama", "--hidden-import", "ada_masaustu", "--hidden-import", "ada_merhaba", "--hidden-import", "ada_logolar",
     "--hidden-import", "comtypes.gen.UIAutomationClient", "--collect-submodules", "comtypes.gen",
     "--exclude-module", "numpy", "--exclude-module", "tkinter",
     "--exclude-module", "PyQt6.QtWebEngineCore", "--exclude-module", "PyQt6.QtQml",

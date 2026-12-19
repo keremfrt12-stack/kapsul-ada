@@ -1,4 +1,4 @@
-// Dinamik Ada v1.0
+// Dinamik Ada v1.1
 // Çizim: Direct2D (DC render target) -> 32 bit DIB -> UpdateLayeredWindow.
 // Ölçüler ve renkler Python sürümüyle (gorev_cubugu.py, ada_tema.py) birebir aynı.
 use std::collections::HashMap;
@@ -51,6 +51,7 @@ pub struct Sahne {
     pub bat: Option<(u8, bool)>,
     pub net: Option<bool>, // internet var mı (None: bilinmiyor)
     pub media: Option<(bool, Option<Ikon>)>, // çalıyor mu, kapak
+    pub start: Option<Ikon>,                  // seçilen Windows logosu (yoksa buz ızgarası)
 }
 
 pub struct Cizici {
@@ -197,9 +198,21 @@ impl Cizici {
             // başlat
             let sr = Rect::new(x0, cy - 20.0, 40.0, 40.0);
             hot(&self.rt, sr, Hit::Start, &mut hits);
+            let logo = s.start.as_ref().and_then(|ik| self.bitmap(ik).map(|b| (b, ik.w as f32 / dpr)));
+            let has_logo = logo.is_some();
+            if let Some((b, side)) = logo {
+                // ekran pikseline hizalı 1:1 (logo çubuğun piksel boyutunda hazırlandı)
+                let lx = ((sr.cx() - side / 2.0) * dpr).round() / dpr;
+                let ly = ((cy - side / 2.0) * dpr).round() / dpr;
+                self.rt.DrawBitmap(&b, Some(&Rect::new(lx, ly, side, side).d2d()), 1.0,
+                                   D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
+            }
             let ice = self.rt.CreateSolidColorBrush(&rgba(0x8f, 0xd3, 0xff, 1.0), None)?;
             let (sq, gap) = (7.5f32, 1.8f32);
             for dx in 0..2 {
+                if has_logo {
+                    break;
+                }
                 for dy in 0..2 {
                     let left = sr.cx() - sq - gap / 2.0 + dx as f32 * (sq + gap);
                     let top = cy - sq - gap / 2.0 + dy as f32 * (sq + gap);

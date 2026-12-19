@@ -1,4 +1,4 @@
-# Dinamik Ada v1.0
+# Dinamik Ada v1.1
 """Dinamik Ada ortak teması: buzlu cam renkleri, çizilmiş ikonlar ve Windows bulanıklık yardımcıları.
 
 Ada (island_qt.py), ayarlar (ada_ayarlari.py) ve görev çubuğu (gorev_cubugu.py) aynı görsel dili

@@ -2,7 +2,7 @@
 
 Windows için ekranın üstünde duran, saat, hava durumu, müzik, bildirimler ve hızlı ayarları gösteren buzlu cam görünümlü bir "ada"; altta aynı camdan yüzen bir **görev çubuğu**; masaüstünde de büyük bir **saat**. Ada fareyle üstüne gelince açılır, sayfalar arasında üstteki sekmelerle ya da tekerlekle gezilir. İstersen yüzen bir **kapsül**, istersen ekranın üst kenarına yapışan bir **çentik** olarak kullanabilirsin.
 
-> **v1.0.** Hata bulursan ya da bir öneri olursa [Issues](../../issues) bölümüne yaz.
+> **v1.1.** Hata bulursan ya da bir öneri olursa [Issues](../../issues) bölümüne yaz.
 
 <!-- Buraya kısa bir demo ekle (docs/demo.gif), sonra aşağıdaki satırı aç: -->
 <!-- ![Demo](docs/demo.gif) -->
@@ -14,6 +14,8 @@ Windows için ekranın üstünde duran, saat, hava durumu, müzik, bildirimler v
 - **Görev çubuğu:** Ekranın altında yüzen, adayla aynı camdan görev çubuğu. Sabitlenen ve açık uygulamalar (Microsoft Store uygulamaları kendi logolarıyla), çalan şarkı, ağ, ses, pil (yüzde ve şarj durumu) ve saat. İlk açılışta Windows görev çubuğuna sabitlediğin uygulamaları aynı sırayla alır; Ayarlar'dan uygulama ekleyip çıkarabilir, sürükleyerek sıralayabilirsin. Saatin yanındaki ⌃ düğmesi Windows'un gizli simgeler panelini (WhatsApp, güvenlik vb.) açar. Simgelerin üstüne gelince kısa açıklamalar çıkar; internet kesilince ağ simgesi bunu gösterir. Bir uygulama tam ekran ya da büyütülmüşken aşağı kayar, fareyi ekranın en altına götürünce geri gelir. İstersen Windows'un kendi görev çubuğunu gizler; uygulama kapanınca geri getirir.
 - **Hızlı ayarlar:** Parlaklık ve ses kaydırıcıları; Wi-Fi, Bluetooth ve güç modu düğmeleri; ekran alıntısı ve kilitleme. Wi-Fi'ye dokununca çevredeki ağlar adanın içinde listelenir, şifreli ağın şifresi yine adanın altındaki küçük kutuya yazılır. Bluetooth'ta eşleşmiş cihazlar görünür; kulaklık ve hoparlör tek tıkla bağlanır ya da ayrılır. Görev çubuğunda ağ, ses ya da pil simgesine tıklayınca da açılır.
 - **Bildirimler:** Windows bildirimlerini başlık, mesaj ve uygulama logosuyla gösterir. Bildirime tıklayınca o uygulama açılır. Görev çubuğunda saate tıklayınca **bildirim geçmişi** açılır; tek tek ya da hepsini birden temizleyebilirsin.
+- **Başlat simgesi:** Görev çubuğundaki Başlat düğmesi için Windows 11, 10, 7, Vista ya da XP logosu ya da adanın kendi ızgarası; Ayarlar > Görev çubuğu'ndan önizlemeyle seçilir.
+- **Açılış selamlaması:** Uygulama açılınca ada genişler, içinde el yazısıyla "hoşgeldin" yazılır, sonra normal haline döner. Fareyi üstüne getirince hemen biter; Ayarlar > Görünüm'den kapatılabilir.
 - **Masaüstü saati:** Duvar kâğıdının üstünde büyük saat, tarih ve hava durumu; istersen işlemci, bellek ve pil kartı. Sürükleyerek taşınır, Win+D ile de görünür kalır, boyutu ayarlanır.
 - **Şarj animasyonu:** Şarj takılınca kısa bir animasyon oynar.
 - **Sistem durumu:** İşlemci, bellek, disk ve ağ kullanımı.
@@ -23,7 +25,7 @@ Windows için ekranın üstünde duran, saat, hava durumu, müzik, bildirimler v
 - **Ayarlar uygulaması:** Değişiklikler kaydedilir ve ada çalışırken 1-2 saniyede uygulanır, yeniden başlatmak gerekmez. Cam koyuluğu, şekil, köşe yuvarlaklığı ve albüm rengi canlı önizlemeyle ayarlanır; üstteki arama kutusu istediğin ayarı bulur.
 - **İlk açılış:** Kısa bir karşılama ekranı Windows ile başlama, görev çubuğu ve ada şeklini sorar.
 - **Windows açılınca başlat:** İstersen bilgisayar açıldığında ada ve görev çubuğu kendiliğinden gelir. Görev Zamanlayıcı ile oturum açılır açılmaz başlar, Windows'un başlangıç gecikmesini beklemez.
-- **Hızlı ve hafif:** Görev çubuğu Rust ile yazıldı; bilgisayar açılır açılmaz, Python yüklenmeyi beklemeden çizilir. Boştayken işlemci kullanımı birkaç yüzdeyi geçmez.
+- **Hızlı ve hafif:** Görev çubuğu Rust ile yazıldı; bilgisayar açılır açılmaz, Python yüklenmeyi beklemeden çizilir. Ada da aynı anda kayıtlı görüntüsüyle gelir, içeriği Python hazır olunca dolar. Boştayken işlemci kullanımı birkaç yüzdeyi geçmez.
 
 ## Kullanım
 
@@ -106,6 +108,8 @@ Windows'un konumunu kullanabilmesi için **Ayarlar > Gizlilik ve güvenlik > Kon
 | `gorev_cubugu.py` | Eski Python görev çubuğu (kaynaktan çalıştırırken kullanılır) |
 | `ada_masaustu.py` | Masaüstü saati ve bileşenleri |
 | `ada_karsilama.py` | İlk açılış karşılama ekranı |
+| `ada_merhaba.py`, `ada_hosgeldin.png` | Açılış selamlaması ("hoşgeldin" el yazısı) |
+| `ada_logolar.py` | Başlat düğmesi logoları |
 | `ada_ayarlari.py` | Ayarlar uygulaması |
 | `ada_tema.py` | Ortak renkler, yazı tipleri, simgeler ve cam çizimi |
 | `derle.py` | Exe derleme betiği |

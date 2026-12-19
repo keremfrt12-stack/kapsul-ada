@@ -1,4 +1,4 @@
-// Dinamik Ada v1.0
+// Dinamik Ada v1.1
 // Açık pencereler ve uygulama eşleştirme (Python: gorev_cubugu.list_windows, ada_tema.app_key).
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -341,11 +341,13 @@ pub fn foreground_is_fullscreen(own: HWND) -> bool {
         if ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"].contains(&c.as_str()) {
             return false;
         }
-        if IsZoomed(h).as_bool() {
-            // büyütülmüş pencere tam ekran değildir: Windows çubuğu gizliyken ekranı kaplar ve
-            // Copilot gibi kendi başlığını çizen uygulamalarda başlık stili yoktur
-            return false;
+        // Windows'un kendi tam ekran bilgisi: tam ekran uygulama, D3D tam ekran ya da sunum modu
+        if let Ok(q) = windows::Win32::UI::Shell::SHQueryUserNotificationState() {
+            if matches!(q.0, 2 | 3 | 4) {
+                return true;
+            }
         }
+        let zoomed = IsZoomed(h).as_bool();
         let mut r = RECT::default();
         if GetWindowRect(h, &mut r).is_err() {
             return false;
@@ -360,6 +362,11 @@ pub fn foreground_is_fullscreen(own: HWND) -> bool {
         }
         let exact = r == m;
         let caption = GetWindowLongW(h, GWL_STYLE) as u32 & 0x00C0_0000 != 0;
+        if zoomed {
+            // büyütülmüş pencere ekran kenarından taşar (Copilot gibi başlıksızlar dahil); büyütülmüşken
+            // tam ekrana geçen video ise ekranı birebir kaplar ve başlığı yoktur
+            return exact && !caption;
+        }
         exact || !caption
     }
 }

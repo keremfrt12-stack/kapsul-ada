@@ -1,4 +1,4 @@
-// Dinamik Ada v1.0
+// Dinamik Ada v1.1
 // Uygulama simgeleri: Windows kabuğundan (Store uygulamaları, kısayollar, exe'ler aynı yoldan),
 // saydamlığıyla birlikte ham pikseller olarak.
 use std::cell::RefCell;

@@ -1,4 +1,4 @@
-// Dinamik Ada v1.0
+// Dinamik Ada v1.1
 // İpuçları için küçük sistem okumaları: ses düzeyi, internet, uygulama adı, uzun tarih.
 use windows::core::PCWSTR;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;

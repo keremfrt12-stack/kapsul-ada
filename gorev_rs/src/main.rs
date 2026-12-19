@@ -1,4 +1,4 @@
-// Dinamik Ada v1.0
+// Dinamik Ada v1.1
 // Görev çubuğu (Rust). Python sürümüyle aynı görünüm; açılışta Python ve Qt'yi beklemeden,
 // yalnızca Windows'un zaten bellekte olan kütüphaneleriyle anında çizilir.
 // Ada (müzik, ayarlar) Python'da kalır: bu çubuk açılınca DinamikAda.exe'yi başlatır.
@@ -49,6 +49,12 @@ const T_TRAY: usize = 3;
 const T_EDGE: usize = 4;
 const T_ANIM: usize = 5;
 const T_TIP: usize = 6;
+const T_ADA: usize = 7;
+
+thread_local! {
+    /// Açılışta adanın kayıtlı görüntüsünü gösteren geçici pencere (gerçek ada gelince kapanır).
+    static ADA_PH: std::cell::Cell<(isize, Option<Instant>, Option<Instant>)> = const { std::cell::Cell::new((0, None, None)) };
+}
 const SLIDE_MS: f32 = 180.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -81,15 +87,15 @@ pub struct Uyg {
 
 pub struct Durum {
     /// başka uygulamaya yönlendiren sabitler için öğrenilen eşleşmeler: pencere anahtarı -> sabit anahtarı
-    pub aliases: std::collections::HashMap<String, String>,
     /// son tıklanan (penceresi olmayan) sabit: (anahtar, zaman, o anki sabitsiz anahtarlar)
-    pub pending_launch: Option<(String, Instant, Vec<String>)>,
     pub dir: PathBuf,
     pub dpr: f32,
     pub pins: Vec<String>,
     pub apps: Vec<Uyg>,
     pub fg: HWND,
     pub bat: Option<(u8, bool)>,
+    pub start_logo: Option<ikon::Ikon>,
+    pub start_mtime: u64,
     pub bat_at: Instant,
     pub net: Option<bool>,
     pub tint: f32,
@@ -290,11 +296,15 @@ fn main() {
     };
     OWN.with(|o| *o.borrow_mut() = hwnd);
     // Açılışta ilk iş: çubuğun kayıtlı görüntüsü (Direct2D ve simgeler hazırlanmadan önce).
-    if show_snapshot(hwnd, &dir) {
+    if show_snapshot(hwnd, &snap_path(&dir)) {
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
         veri::log(&dir, &format!("kayıtlı görüntü gösterildi: {:.2} sn", veri::since_process_start()));
+    }
+    // Ada da Python ve Qt yüklenene kadar (açılışta birkaç saniye) kayıtlı, yazısız görüntüsüyle dursun.
+    if !arg("--python-yok") && !python_running() {
+        show_island_placeholder(hinst, &dir);
     }
     // Windows çubuğu zaten oluştuysa bizimki görünür görünmez gizle (ikisi birlikte durmasın).
     let early_hidden = !yerli::bars().is_empty();
@@ -323,6 +333,8 @@ fn main() {
         apps: Vec::new(),
         fg: HWND(0),
         bat: battery(),
+        start_logo: load_start_logo(&dir, dpr),
+        start_mtime: veri::mtime(&logo_path(&dir)),
         bat_at: Instant::now(),
         net: if arg("--internet-yok") { Some(false) } else { sistem::internet() },
         tint,
@@ -357,8 +369,6 @@ fn main() {
         media: None,
         tip: None,
         names: std::collections::HashMap::new(),
-        aliases: load_aliases(&dir),
-        pending_launch: None,
     };
     DURUM.with(|d| *d.borrow_mut() = Some(st));
     refresh(hwnd, true);
@@ -368,6 +378,7 @@ fn main() {
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(hwnd, T_TICK, 500, None);
+        SetTimer(hwnd, T_ADA, 100, None);
         SetTimer(hwnd, T_EDGE, 60, None);
         // öndeki pencere değişince hemen yenile (etkin uygulama çizgisi gecikmesin)
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_win_event), 0, 0, WINEVENT_OUTOFCONTEXT);
@@ -389,43 +400,6 @@ unsafe extern "system" fn on_win_event(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32
 }
 
 /// Sabitler + açık pencereler -> gruplar (Python: Taskbar.refresh).
-fn alias_path(dir: &std::path::Path) -> std::path::PathBuf {
-    dir.join("simge_onbellek").join("takma_anahtarlar.json")
-}
-
-fn load_aliases(dir: &std::path::Path) -> std::collections::HashMap<String, String> {
-    veri::read_json(&alias_path(dir))
-        .and_then(|v| v.as_object().cloned())
-        .map(|m| m.into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect())
-        .unwrap_or_default()
-}
-
-/// Sabite tıklandıktan sonra açılan tek yeni pencere başka bir uygulamaya aitse (ör. Microsoft 365
-/// Copilot kısayolu Copilot'u açar) o uygulamayı bu sabite bağla ve hatırla.
-fn learn_alias(st: &mut Durum) {
-    let Some((pin_key, at, before)) = st.pending_launch.clone() else { return };
-    if at.elapsed().as_secs() > 20 {
-        st.pending_launch = None;
-        return;
-    }
-    if st.apps.iter().any(|a| a.key == pin_key && !a.wins.is_empty()) {
-        st.pending_launch = None; // kendi penceresi açıldı: öğrenecek bir şey yok
-        return;
-    }
-    let fresh: Vec<&Uyg> = st.apps.iter().filter(|a| !a.pinned && !before.contains(&a.key)).collect();
-    if fresh.len() != 1 || fresh[0].key.starts_with("hwnd:") {
-        return;
-    }
-    let key = fresh[0].key.clone();
-    veri::log(&st.dir, &format!("eşleşme öğrenildi: {key} -> {pin_key}"));
-    st.aliases.insert(key, pin_key);
-    st.pending_launch = None;
-    let m: serde_json::Map<String, serde_json::Value> =
-        st.aliases.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone()))).collect();
-    veri::write_json(&alias_path(&st.dir), &serde_json::Value::Object(m));
-    st.apps = build_apps(st, HWND(0));
-}
-
 fn build_apps(st: &Durum, own: HWND) -> Vec<Uyg> {
     let mut apps: Vec<Uyg> = Vec::new();
     for p in &st.pins {
@@ -437,7 +411,6 @@ fn build_apps(st: &Durum, own: HWND) -> Vec<Uyg> {
     }
     for w in pencere::list(own) {
         let (key, path) = pencere::window_key(&w);
-        let key = st.aliases.get(&key).cloned().unwrap_or(key);
         match apps.iter_mut().find(|a| a.key == key) {
             Some(a) => a.wins.push(w.hwnd),
             None => apps.push(Uyg { key, pinned: false, path, wins: vec![w.hwnd] }),
@@ -449,7 +422,6 @@ fn build_apps(st: &Durum, own: HWND) -> Vec<Uyg> {
 fn refresh(hwnd: HWND, force: bool) {
     let changed = with(|st| {
         st.apps = build_apps(st, hwnd);
-        learn_alias(st);
         st.fg = unsafe { GetForegroundWindow() };
         if st.bat_at.elapsed().as_secs() >= 5 {
             st.bat_at = Instant::now();
@@ -508,6 +480,7 @@ fn render(hwnd: HWND) {
                 bat: st.bat,
                 net: st.net,
                 media: st.media.as_ref().map(|m| (m.playing, m.art.clone())),
+                start: st.start_logo.clone(),
             };
             match c.draw(hwnd, x, y, pw, ph, st.dpr, &scene, &icons, true) {
                 Ok(hits) => {
@@ -529,10 +502,37 @@ fn render(hwnd: HWND) {
 }
 
 /// Yarım saniyede bir: ayarlar, Windows çubuğu, tam ekran, ada süreci.
+/// Adanın yazdığı Başlat logosu: simge_onbellek/baslat_rs.bin (genişlik, yükseklik + BGRA).
+fn logo_path(dir: &std::path::Path) -> PathBuf {
+    dir.join("simge_onbellek").join("baslat_rs.bin")
+}
+
+fn load_start_logo(dir: &std::path::Path, dpr: f32) -> Option<ikon::Ikon> {
+    let b = std::fs::read(logo_path(dir)).ok()?;
+    if b.len() < 8 {
+        return None;
+    }
+    let w = i32::from_le_bytes(b[0..4].try_into().ok()?);
+    let h = i32::from_le_bytes(b[4..8].try_into().ok()?);
+    if w <= 0 || h <= 0 || w > 512 || b.len() != 8 + (w * h * 4) as usize {
+        return None;
+    }
+    if (w as f32 - 34.0 * dpr).abs() > 1.5 {
+        return None; // başka ekran ölçeği için yazılmış: ada yenisini yazana kadar ızgara
+    }
+    Some(ikon::Ikon { w: w as u32, h: h as u32, bgra: std::rc::Rc::new(b[8..].to_vec()) })
+}
+
 fn tick(hwnd: HWND) {
     let mut redraw = false;
     let mut quit = false;
     with(|st| {
+        let lm = veri::mtime(&logo_path(&st.dir));
+        if lm != st.start_mtime {
+            st.start_mtime = lm;
+            st.start_logo = load_start_logo(&st.dir, st.dpr);
+            redraw = true;
+        }
         let prefs_path = st.dir.join("ada_ayar.json");
         let pm = veri::mtime(&prefs_path);
         if pm != st.prefs_mtime {
@@ -706,8 +706,8 @@ fn save_snapshot(st: &mut Durum, sw: i32, sh: i32) {
         return;
     }
     let pinned: Vec<&Uyg> = st.apps.iter().filter(|a| a.pinned).collect();
-    let sig = format!("{}|{}|{}|{}|{}|{}", pinned.iter().map(|a| a.key.as_str()).collect::<Vec<_>>().join(";"),
-                      st.tint, st.dpr, st.bat.is_some(), sw, sh);
+    let sig = format!("{}|{}|{}|{}|{}|{}|{}", pinned.iter().map(|a| a.key.as_str()).collect::<Vec<_>>().join(";"),
+                      st.tint, st.dpr, st.bat.is_some(), sw, sh, st.start_mtime);
     if sig == st.snap_sig {
         return;
     }
@@ -722,6 +722,7 @@ fn save_snapshot(st: &mut Durum, sw: i32, sh: i32) {
     let scene = cizim::Sahne {
         win_w, content_w: cw, tint: st.tint, hover: None, pressed: false,
         time: String::new(), date: String::new(), states: vec![0; pinned.len()], bat: st.bat, net: Some(true), media: None,
+        start: st.start_logo.clone(),
     };
     let Some(c) = st.ciz.as_mut() else { return };
     if c.draw(HWND(0), x, y, pw, ph, st.dpr, &scene, &icons, false).is_err() {
@@ -741,9 +742,9 @@ fn save_snapshot(st: &mut Durum, sw: i32, sh: i32) {
 }
 
 /// Kayıtlı görüntüyü yalnızca GDI ile pencereye bas (Direct2D/DirectWrite yüklenmeden).
-fn show_snapshot(hwnd: HWND, dir: &std::path::Path) -> bool {
+fn show_snapshot(hwnd: HWND, path: &std::path::Path) -> bool {
     use windows::Win32::Graphics::Gdi::*;
-    let Ok(b) = std::fs::read(snap_path(dir)) else { return false };
+    let Ok(b) = std::fs::read(path) else { return false };
     if b.len() < 24 {
         return false;
     }
@@ -785,6 +786,67 @@ fn show_snapshot(hwnd: HWND, dir: &std::path::Path) -> bool {
         ReleaseDC(None, screen);
         ok
     }
+}
+
+/// Adanın son kaydedilen (yazısız) görüntüsünü tıklamaları geçiren bir pencerede gösterir.
+fn show_island_placeholder(hinst: HINSTANCE, dir: &std::path::Path) {
+    let path = dir.join("simge_onbellek").join("ada_rs.bin");
+    if !path.exists() {
+        return;
+    }
+    unsafe {
+        let class = w!("DinamikAda.AdaOnizleme");
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(placeholder_proc),
+            hInstance: hinst,
+            lpszClassName: class,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+        let h = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+            class, w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hinst, None,
+        );
+        if h.0 == 0 {
+            return;
+        }
+        if show_snapshot(h, &path) {
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            ADA_PH.with(|c| c.set((h.0, Some(Instant::now()), None)));
+            veri::log(dir, &format!("ada görüntüsü gösterildi: {:.2} sn", veri::since_process_start()));
+        } else {
+            let _ = DestroyWindow(h);
+        }
+    }
+}
+
+unsafe extern "system" fn placeholder_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    DefWindowProcW(h, m, w, l)
+}
+
+/// Gerçek ada göründükten kısa süre sonra (o da çizilsin diye) ya da en geç 40 sn'de geçici görüntüyü kapat.
+fn check_island_placeholder() {
+    ADA_PH.with(|c| {
+        let (h, born, seen) = c.get();
+        if h == 0 {
+            return;
+        }
+        let real = unsafe { FindWindowW(None, w!("DinamikAda.Ada")) };
+        let visible = real.0 != 0 && unsafe { IsWindowVisible(real).as_bool() };
+        let seen = if visible && seen.is_none() { Some(Instant::now()) } else { seen };
+        let done = seen.map(|t| t.elapsed().as_millis() > 350).unwrap_or(false)
+            || pencere::foreground_is_fullscreen(HWND(h))
+            || born.map(|t| t.elapsed().as_secs() > 40).unwrap_or(true);
+        if done {
+            unsafe {
+                let _ = DestroyWindow(HWND(h));
+            }
+            c.set((0, None, None));
+        } else {
+            c.set((h, born, seen));
+        }
+    });
 }
 
 fn y_for(st: &Durum, sh: i32, ph: i32) -> i32 {
@@ -1016,12 +1078,6 @@ fn activate(i: usize) {
     let a = with(|st| st.apps.get(i).map(|a| (a.path.clone(), a.wins.clone(), st.fg))).flatten();
     let Some((path, wins, fg)) = a else { return };
     if wins.is_empty() {
-        with(|st| {
-            if let Some(app) = st.apps.get(i).filter(|a| a.pinned) {
-                let before = st.apps.iter().filter(|a| !a.pinned).map(|a| a.key.clone()).collect();
-                st.pending_launch = Some((app.key.clone(), Instant::now(), before));
-            }
-        });
         launch(&path);
         return;
     }
@@ -1045,6 +1101,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         match msg {
             WM_TIMER if wp.0 == T_TICK => {
                 tick(hwnd);
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == T_ADA => {
+                check_island_placeholder();
+                if ADA_PH.with(|c| c.get().0) == 0 {
+                    let _ = KillTimer(hwnd, T_ADA);
+                }
                 LRESULT(0)
             }
             WM_TIMER if wp.0 == T_EDGE => {

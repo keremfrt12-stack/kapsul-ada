@@ -1,4 +1,4 @@
-// Dinamik Ada v1.0
+// Dinamik Ada v1.1
 // Fareyle üstüne gelince çıkan ipucu: çubukla aynı koyu cam, kendi küçük katmanlı penceresi.
 // Fareyi engellemez (WS_EX_TRANSPARENT), odak almaz.
 use windows::core::{w, Result};

@@ -1,4 +1,4 @@
-// Dinamik Ada v1.0
+// Dinamik Ada v1.1
 // Windows'un kendi görev çubuğu: gizle / geri getir (Python: gorev_cubugu.set_native_hidden).
 // Asıl "otomatik gizle" ayarı ada_ayar.json'da native_tb_state olarak saklanır; uygulama çökse
 // bile bir sonraki kapanışta kullanıcının asıl ayarı geri yüklenir.

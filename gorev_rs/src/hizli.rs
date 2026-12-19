@@ -1,4 +1,4 @@
-// Dinamik Ada v1.0
+// Dinamik Ada v1.1
 // Hızlı ayarlar için sistem işleri (ada çağırır: DinamikAdaCubuk.exe --hizli <komut>).
 // Ayrı, kısa ömürlü bir süreçte çalışır: bir sürücü/COM sorunu adayı çökertmesin.
 // Sonuç stdout'a tek satır JSON olarak yazılır.
