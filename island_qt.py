@@ -1,6 +1,7 @@
-# Dinamik Ada v0.4 beta
+# Dinamik Ada v1.0
 import asyncio
 import ctypes
+import ctypes.wintypes
 import hashlib
 import json
 import math
@@ -98,7 +99,7 @@ APPS_FILE = "kisayollar.json"   # uygulama kısayolları (bu dosyayla aynı klas
 MAX_APPS = 12                   # en fazla kısayol sayısı (2 sıra x 6)
 APP_ICON = 32                   # kısayol ikon boyutu
 APP_PITCH = 46                  # ikonlar arası mesafe
-PAGES = ("main", "sys", "apps", "pomo", "clip", "vol")  # sayfalar: ana, sistem durumu, uygulamalar
+PAGES = ("main", "quick", "sys", "apps", "pomo", "clip", "vol")  # sayfalar: ana, sistem durumu, uygulamalar
 
 MGM_HEADERS = {"Origin": "https://www.mgm.gov.tr",
                "Referer": "https://www.mgm.gov.tr/",
@@ -200,6 +201,16 @@ async def read_stream_ref(ref):
             return bytes(data)
     except Exception:
         return None
+
+
+def send_win_keys(*vks):
+    """Windows tuşuyla kısayol (ör. Win+Shift+S, Win+A)."""
+    u = ctypes.windll.user32
+    keys = (0x5B,) + vks
+    for k in keys:
+        u.keybd_event(k, 0, 0, 0)
+    for k in reversed(keys):
+        u.keybd_event(k, 0, 2, 0)
 
 
 def send_media_key(name):
@@ -503,6 +514,7 @@ class SystemWatcher(threading.Thread):
                      "down": 0.0, "up": 0.0, "battery": None}
         self.charge_events = queue.Queue()
         self.active = False          # sistem sayfası açıkken True
+        self.desk = False            # masaüstü sistem kartı açıkken True
         self.wake = threading.Event()
 
     def run(self):
@@ -527,7 +539,7 @@ class SystemWatcher(threading.Thread):
         while True:
             self.wake.wait(1.0)
             self.wake.clear()
-            if not self.active:                     # sayfa kapalı: yalnızca 3 sn'de bir pil (şarj animasyonu)
+            if not self.active and not self.desk:   # sayfa kapalı: yalnızca 3 sn'de bir pil (şarj animasyonu)
                 idle_ticks += 1
                 if idle_ticks % 3:
                     continue
@@ -590,6 +602,11 @@ class NotificationWatcher(threading.Thread):
         super().__init__(daemon=True)
         self.queue = queue.Queue()
         self.status = "starting"   # starting / ok / denied / error / missing
+        self.history = []          # bildirim merkezindekiler, yeniden eskiye
+        self._parsed = {}          # bildirim kimliği -> bilgi
+        self.cmds = queue.Queue()  # ("remove", id) / ("clear", None)
+        self.version = 0           # geçmiş değişince artar (ada yeniden çizsin)
+        self.dismissed = set()     # kullanıcının kapattığı bildirimler (Windows silemese de gizli kalır)
 
     def run(self):
         if not HAS_NOTIF:
@@ -622,7 +639,22 @@ class NotificationWatcher(threading.Thread):
             # sadece metin ve uygulama logosunu verir. Bu yüzden burada görsel okunmaz.
         except Exception as e:
             print("Bildirim içeriği hatası:", e)
-        return {"app": app, "title": title, "body": body, "logo": logo, "photo": photo}
+        aumid = ""
+        try:
+            aumid = n.app_info.app_user_model_id or ""
+        except Exception:
+            try:
+                pfn = n.app_info.package_family_name
+                aumid = f"{pfn}!App" if pfn else ""
+            except Exception:
+                pass
+        ts = 0.0
+        try:
+            ts = n.creation_time.timestamp()
+        except Exception:
+            ts = time.time()
+        return {"app": app, "title": title, "body": body, "logo": logo, "photo": photo,
+                "id": n.id, "aumid": aumid, "ts": ts}
 
     async def main(self):
         listener = UserNotificationListener.current
@@ -637,14 +669,41 @@ class NotificationWatcher(threading.Thread):
         seen = None
         while True:
             try:
+                while not self.cmds.empty():               # adadan gelen silme istekleri
+                    op, nid = self.cmds.get_nowait()
+                    if op == "clear":
+                        self.dismissed.update(self._parsed)
+                    else:
+                        self.dismissed.add(nid)
+                    try:
+                        if op == "clear":
+                            listener.clear_notifications()
+                        else:
+                            listener.remove_notification(nid)
+                    except Exception as e:
+                        if "-2147023728" not in str(e):     # zaten kaldırılmışsa sessiz geç
+                            print("Bildirim silinemedi:", e)
                 items = await listener.get_notifications_async(NotificationKinds.TOAST)
                 current = {n.id: n for n in items}
+                for nid, n in current.items():              # geçmiş için hepsini oku (bir kez)
+                    if nid not in self._parsed:
+                        self._parsed[nid] = await self.parse(n)
+                for nid in list(self._parsed):
+                    if nid not in current:
+                        del self._parsed[nid]
+                self.dismissed &= set(current)              # merkezden gidenleri unut
+                hist = sorted((v for v in self._parsed.values()
+                               if (v["title"] or v["body"]) and v["id"] not in self.dismissed),
+                              key=lambda v: -v["ts"])
+                if [h["id"] for h in hist] != [h["id"] for h in self.history]:
+                    self.history = hist
+                    self.version += 1
                 if seen is None:
                     seen = set(current)          # ilk okuma: eski bildirimleri gösterme
                 else:
                     for nid, n in current.items():
                         if nid not in seen:
-                            info = await self.parse(n)
+                            info = self._parsed.get(nid) or await self.parse(n)
                             if info["title"] or info["body"]:
                                 self.queue.put(info)
                     seen = set(current)
@@ -1323,7 +1382,7 @@ NOTE_MAX = 6000                                      # bir notun en fazla karakt
 
 
 NOTE_AREA_MAX = 168                                 # notların görünen en fazla yüksekliği (fazlası kaydırılır)
-ALL_PAGES = ("main", "sys", "apps", "pomo", "clip", "vol")
+ALL_PAGES = ("main", "quick", "notif", "sys", "apps", "pomo", "clip", "vol")
 
 
 def file_mtime(path):
@@ -1331,6 +1390,68 @@ def file_mtime(path):
         return os.path.getmtime(path)
     except Exception:
         return 0.0
+
+
+class WifiPasswordDialog(QDialog):
+    """Wi-Fi şifresi: adanın altında, aynı koyu cam görünümde küçük bir kutu."""
+
+    def __init__(self, ssid, wrong=False):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                         | Qt.WindowType.Tool)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setFixedWidth(340)
+        self.setStyleSheet(
+            "QWidget#kutu{background:rgba(20,26,36,245);border:1px solid rgba(255,255,255,40);"
+            "border-radius:16px;}"
+            "QLabel{color:#e8edf5;font-size:13px;}"
+            "QLabel#alt{color:#9aa6b8;font-size:11px;}"
+            "QLabel#hata{color:#ff8a65;font-size:11px;}"
+            "QLineEdit{background:rgba(255,255,255,22);color:#fff;border:1px solid rgba(255,255,255,40);"
+            "border-radius:9px;padding:7px 10px;font-size:13px;}"
+            "QLineEdit:focus{border:1px solid #8fd3ff;}"
+            "QPushButton{background:rgba(255,255,255,26);color:#fff;border:none;border-radius:9px;"
+            "padding:7px 16px;font-size:12px;}"
+            "QPushButton:hover{background:rgba(255,255,255,40);}"
+            "QPushButton#ana{background:#8fd3ff;color:#101620;font-weight:600;}"
+            "QPushButton#ana:hover{background:#a9ddff;}")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        box = QWidget()
+        box.setObjectName("kutu")
+        outer.addWidget(box)
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+        title = QLabel(ssid)
+        title.setStyleSheet("font-size:14px;font-weight:600;color:#fff;")
+        lay.addWidget(title)
+        sub = QLabel("Şifre yanlış, tekrar dene" if wrong else "Ağ güvenlik anahtarını gir")
+        sub.setObjectName("hata" if wrong else "alt")
+        lay.addWidget(sub)
+        self.edit = QLineEdit()
+        self.edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.edit.setPlaceholderText("Şifre")
+        self.edit.returnPressed.connect(self.accept)
+        lay.addWidget(self.edit)
+        row = QHBoxLayout()
+        self.show_pw = QPushButton("Göster")
+        self.show_pw.setCheckable(True)
+        self.show_pw.toggled.connect(lambda v: (
+            self.edit.setEchoMode(QLineEdit.EchoMode.Normal if v else QLineEdit.EchoMode.Password),
+            self.show_pw.setText("Gizle" if v else "Göster")))
+        row.addWidget(self.show_pw)
+        row.addStretch(1)
+        cancel = QPushButton("İptal")
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton("Bağlan")
+        ok.setObjectName("ana")
+        ok.clicked.connect(self.accept)
+        row.addWidget(cancel)
+        row.addWidget(ok)
+        lay.addLayout(row)
+
+    def password(self):
+        return self.edit.text()
 
 
 class NoteDialog(QDialog):
@@ -1426,11 +1547,7 @@ def wrap_text(text, fm, width):
 
 
 def load_json(path, default):
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return default
+    return T.load_json(path, default)
 
 
 def save_json(path, data):
@@ -1468,6 +1585,11 @@ def foreground_is_fullscreen(own_hwnd=0):
         u.GetClassNameW(hwnd, cls, 128)
         if cls.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
             return False
+        u.IsZoomed.argtypes = [wintypes.HWND]
+        if u.IsZoomed(hwnd):
+            # büyütülmüş pencere tam ekran değildir (Windows çubuğu gizliyken ekranı kaplar ve
+            # Copilot gibi kendi başlığını çizen uygulamalarda başlık stili yoktur)
+            return False
         r = wintypes.RECT()
         u.GetWindowRect(hwnd, ctypes.byref(r))
         mi = MONITORINFO()
@@ -1482,6 +1604,138 @@ def foreground_is_fullscreen(own_hwnd=0):
         return exact or not has_caption      # tam ekran: ya tam ekran boyutunda ya da başlık çubuğu yok
     except Exception:
         return False
+
+
+class QuickWatcher(threading.Thread):
+    """Hızlı ayarlar: Wi-Fi, Bluetooth, parlaklık, güç modu. Sistem çağrılarını görev çubuğu
+    programı (DinamikAdaCubuk.exe --hizli) ayrı, kısa ömürlü bir süreçte yapar: bir sürücü ya da
+    COM sorunu adayı çökertmesin. Sayfa açıkken birkaç saniyede bir durum okunur."""
+
+    POWER = ("verimli", "dengeli", "performans")
+    KEY = {"wifi": "wifi", "bt": "bt", "parlaklik": "brightness", "guc": "power"}
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.data = {"ok": False, "wifi": None, "bt": None, "brightness": None, "power": None}
+        self.active = False
+        self.wake = threading.Event()
+        self._pending = {}              # komut -> değer (aynı komutun yalnızca sonuncusu gider)
+        self._busy = set()              # gönderilmiş, sonucu beklenen: okuma onu geri almasın
+        self._lock = threading.Lock()
+        self.exe = self._find_exe()
+        self.lists = {}                 # "wifi" / "bt" -> son liste
+        self.list_at = {"wifi": 0.0, "bt": 0.0}
+        self._fetching = set()
+        self.connecting = {}            # ssid / cihaz kimliği -> "bagla" / "kes"
+        self.results = {}               # ssid / cihaz kimliği -> son bağlanma sonucu
+
+    @staticmethod
+    def _find_exe():
+        for p in (os.path.join(HERE, "DinamikAdaCubuk.exe"),
+                  os.path.join(HERE, "gorev_rs", "target", "release", "gorev_rs.exe")):
+            if os.path.exists(p):
+                return p
+        return None
+
+    def send(self, cmd, value):
+        """İyimser güncelleme: ekranda hemen değişsin, sistem birazdan doğrular."""
+        d = dict(self.data)
+        d[self.KEY[cmd]] = value
+        self.data = d
+        with self._lock:
+            self._pending[cmd] = value
+            self._busy.add(self.KEY[cmd])
+        self.wake.set()
+
+    def fetch(self, kind):
+        """Wi-Fi ağlarını / Bluetooth cihazlarını arka planda getirir (self.lists[kind])."""
+        if kind in self._fetching:
+            return
+        self._fetching.add(kind)
+
+        def job():
+            try:
+                res = self._run("wifi-liste" if kind == "wifi" else "bt-liste")
+                if res is not None:
+                    self.lists = dict(self.lists, **{kind: res})
+                    if "on" in res and kind not in self._busy and \
+                            {"wifi": "wifi", "bt": "bt"}[kind] not in self._busy:
+                        self.data = dict(self.data, **{kind: res["on"]})
+            finally:
+                self._fetching.discard(kind)
+                self.list_at[kind] = time.time()
+        threading.Thread(target=job, daemon=True).start()
+
+    def connect(self, kind, key, password=None, on=True):
+        """Ağa / cihaza bağlan (ya da kes). Sonuç self.results[key] içine yazılır."""
+        self.connecting = dict(self.connecting, **{key: "kes" if not on else "bagla"})
+
+        def job():
+            if kind == "wifi":
+                if not on:
+                    res = self._run("wifi-kes")
+                elif password is not None:
+                    res = self._run("wifi-baglan", key, "-", stdin=password + "\n")
+                else:
+                    res = self._run("wifi-baglan", key)
+            else:
+                res = self._run("bt-baglan", key, "1" if on else "0")
+            c = dict(self.connecting)
+            c.pop(key, None)
+            self.connecting = c
+            self.results = dict(self.results, **{key: res or {"ok": False, "err": "Yanıt yok"}})
+            self.list_at[kind] = 0.0                 # hemen yenile
+            if kind == "bt" and res and res.get("ok"):
+                time.sleep(2.5)                      # bağlantı birkaç saniyede oturur
+            self.fetch(kind)
+        threading.Thread(target=job, daemon=True).start()
+
+    def _run(self, *args, stdin=None):
+        import subprocess
+        if not self.exe:
+            return None
+        try:
+            r = subprocess.run([self.exe, "--hizli", *args], capture_output=True, text=True,
+                               input=stdin, encoding="utf-8",
+                               timeout=40, creationflags=0x08000000)
+            lines = (r.stdout or "").strip().splitlines()
+            return json.loads(lines[-1]) if lines else None
+        except Exception as e:
+            print("Hızlı ayarlar:", e)
+            return None
+
+    def _apply(self, res, keep=()):
+        if not res:
+            return
+        d = dict(self.data)
+        for k in ("wifi", "bt", "brightness", "power"):
+            if k not in keep:
+                d[k] = res.get(k)
+        d["ok"] = True
+        self.data = d
+
+    def run(self):
+        last = 0.0
+        while True:
+            self.wake.wait(timeout=1.0)
+            self.wake.clear()
+            with self._lock:
+                jobs = list(self._pending.items())
+                self._pending.clear()
+            for cmd, val in jobs:
+                arg = ("1" if val else "0") if cmd in ("wifi", "bt") else str(val)
+                res = self._run(cmd, arg)
+                with self._lock:
+                    if cmd not in self._pending:          # bu arada yenisi gelmediyse sonuçlandı
+                        self._busy.discard(self.KEY[cmd])
+                    keep = set(self._busy)
+                self._apply(res, keep)
+                last = time.time()
+            if self.active and time.time() - last > 4:
+                with self._lock:
+                    keep = set(self._busy)
+                self._apply(self._run("durum"), keep)
+                last = time.time()
 
 
 class VolumeWatcher(threading.Thread):
@@ -1644,6 +1898,9 @@ class Island(QWidget):
                             | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setWindowTitle("DinamikAda.Ada")      # görev çubuğu bu adla bulup mesaj gönderir
+        self.pinned = None                          # çubuktan açıldı: dışarı tıklanana kadar açık
+        self._unpin_at = (0.0, None)
         self.setFixedSize(W, H)
         self.setAcceptDrops(True)
         geo = QApplication.primaryScreen().geometry()
@@ -1738,7 +1995,11 @@ class Island(QWidget):
         return SMALL_MUSIC if self.media.info["title"] else SMALL
 
     def page_size(self):
-        w, h = SYS if self.page in ("sys", "apps", "pomo", "clip", "vol") else BIG
+        w, h = SYS if self.page in ("sys", "apps", "pomo", "clip", "vol", "quick", "notif") else BIG
+        if self.page == "notif":
+            h = self.notif_page_h()
+        if self.page == "quick" and self.quick_sub:
+            h = self.quick_sub_h()
         if self.page == "pomo":                      # notlar uzadıkça ada uzar
             w, h = POMO_W, self.pomo_content_h()
         return (w, h + TAB_H)
@@ -2207,6 +2468,12 @@ class Island(QWidget):
                 self.draw_clip(p, x1, x2, h)
             elif self.page == "vol":
                 self.draw_vol(p, x1, x2, h)
+            elif self.page == "notif":
+                self.draw_notif_page(p, x1, x2, h)
+            elif self.page == "quick" and self.quick_sub:
+                self.draw_quick_sub(p, x1, x2, h)
+            elif self.page == "quick":
+                self.draw_quick(p, x1, x2, h)
             elif info["title"]:
                 self.draw_music(p, x1, x2, h, info, wd, ws)
             else:
@@ -2264,6 +2531,13 @@ class Island(QWidget):
         self._slider_last = -1.0
         self.vol = VolumeWatcher()
         self.vol.start()
+        self.quick = QuickWatcher()
+        self.quick.start()
+        self.notif_scroll = 0
+        self._notif_logos = {}
+        self.quick_sub = None           # None / "wifi" / "bt": hızlı ayarlarda açılan liste
+        self.quick_scroll = 0
+        self._quick_dialog = None
         self.pomo_mode = "focus"                 # focus / break
         self.pomo_len = {"focus": 25 * 60, "break": 5 * 60}
         self.pomo_left = float(self.pomo_len["focus"])
@@ -2306,17 +2580,10 @@ class Island(QWidget):
                 pass
 
     def save_prefs(self, pos=True):
-        d = load_json(PREFS_PATH, {})              # ayarlar uygulamasının yazdıklarını koru
-        if not isinstance(d, dict):
-            d = {}
-        d["autohide"] = self.autohide
-        if pos:
-            d["x"], d["y"] = self.x(), self.y()
-        else:
-            d.pop("x", None)
-            d.pop("y", None)
-        d.pop("reset_pos", None)
-        save_json(PREFS_PATH, d)
+        # yalnızca kendi anahtarları: ayarlar uygulamasının yazdıkları korunur, okunamazsa yazılmaz
+        kw = {"autohide": self.autohide, "reset_pos": None}
+        kw.update({"x": self.x(), "y": self.y()} if pos else {"x": None, "y": None})
+        T.update_json(PREFS_PATH, **kw)
         self._prefs_mtime = file_mtime(PREFS_PATH)
 
     def reset_position(self):
@@ -2670,7 +2937,532 @@ class Island(QWidget):
             else:
                 self.text(p, cx, 106, f"{int(round(it['vol'] * 100))}", self.f_sys_val, "#ffffff", "c")
 
+    # --- hızlı ayarlar sayfası ---
+    QUICK_TILES = (("wifi", "wifi", "Wi-Fi"), ("bt", "bt", "Bluetooth"), ("power", "bolt", "Güç modu"),
+                   ("snip", "snip", "Ekran alıntısı"), ("lock", "lock", "Kilitle"),
+                   ("win", "grid", "Tüm ayarlar"))
+    POWER_NAMES = {"verimli": "Verimli", "dengeli": "Dengeli", "performans": "Performans"}
+
+    def quick_pills(self):
+        """(anahtar, merkez x, kaydırıcı kutusu, etiket kutusu): parlaklık ve ses."""
+        x1 = (W - self.w) / 2
+        out = []
+        for i, key in enumerate(("brightness", "volume")):
+            cx = x1 + 38 + 52 * i
+            out.append((key, cx, QRectF(cx - 13, 10, 26, 66), QRectF(cx - 25, 80, 50, 36)))
+        return out
+
+    def quick_tiles(self):
+        x1, x2 = (W - self.w) / 2, (W + self.w) / 2
+        left = x1 + 132
+        gap = 8
+        tw = (x2 - 16 - left - 2 * gap) / 3
+        th = 50
+        out = []
+        for i, t in enumerate(self.QUICK_TILES):
+            r, c = divmod(i, 3)
+            out.append((t, QRectF(left + c * (tw + gap), 10 + r * (th + 8), tw, th)))
+        return out
+
+    def quick_value(self, key):
+        """Kaydırıcı değeri 0..1 ya da None (bu bilgisayarda yok / henüz okunmadı)."""
+        if key == "brightness":
+            b = self.quick.data.get("brightness")
+            return None if b is None else b / 100
+        d = self.vol.data
+        return d["master"] if d.get("ok") else None
+
+    def draw_quick(self, p, x1, x2, h):
+        ink = self.accent_ink()
+        qd = self.quick.data
+        for key, cx, pill, lab in self.quick_pills():
+            v = self.quick_value(key)
+            muted = key == "volume" and bool(self.vol.data.get("mute"))
+            path = QPainterPath()
+            path.addRoundedRect(pill, 13, 13)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 28))
+            p.drawPath(path)
+            if v is not None and v > 0:
+                fh = pill.height() * clamp01(v)
+                p.save()
+                p.setClipPath(path, Qt.ClipOperation.IntersectClip)
+                p.fillRect(QRectF(pill.x(), pill.bottom() - fh, pill.width(), fh),
+                           QColor(255, 255, 255, 70) if muted else QColor(ink))
+                p.restore()
+            dark = (v or 0) > 0.2 and not muted
+            T.draw_icon(p, "sun" if key == "brightness" else "vol", cx, pill.bottom() - 12, 12,
+                        QColor(16, 22, 32, 220) if dark else T.INK_2, 1.5)
+            if v is None:
+                txt = "—"
+            elif muted:
+                txt = "Sessiz"
+            else:
+                txt = f"{int(round(v * 100))}"
+            self.text(p, cx, 91, "Parlaklık" if key == "brightness" else "Ses", self.f_sys_label, T.INK_2, "c", 50)
+            self.text(p, cx, 106, txt, self.f_sys_val if (v is not None and not muted) else self.f_tiny,
+                      "#ffffff" if v is not None else T.INK_3, "c")
+        for (key, icon, label), r in self.quick_tiles():
+            if key in ("wifi", "bt"):
+                st = qd.get(key)
+                on = bool(st)
+                sub = "…" if not qd.get("ok") else ("—" if st is None else ("Açık" if st else "Kapalı"))
+            elif key == "power":
+                st = qd.get("power")
+                on = st == "performans"
+                sub = "…" if not qd.get("ok") else self.POWER_NAMES.get(st, "—")
+            else:
+                on, sub, st = False, "", True
+            path = QPainterPath()
+            path.addRoundedRect(r, 12, 12)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(ink) if on else QColor(255, 255, 255, 26))
+            p.drawPath(path)
+            fg = QColor(16, 22, 32) if on else (T.INK if (st is not None or not qd.get("ok")) else T.INK_3)
+            T.draw_icon(p, icon, r.x() + 17, r.y() + 17, 14, fg, 1.55)
+            if key in ("wifi", "bt"):
+                T.draw_icon(p, "chev", r.right() - 12, r.y() + 37, 9, fg, 1.5)
+            if sub:
+                self.text(p, r.right() - 9, r.y() + 17, sub, self.f_tiny,
+                          QColor(16, 22, 32, 190) if on else T.INK_2, "e", r.width() - 34)
+            self.text(p, r.x() + 11, r.y() + 37, label, self.f_tiny, fg, "w", r.width() - 16)
+
+    def quick_click(self, pos):
+        pt = QPointF(pos.x(), pos.y() - TAB_H)
+        qd = self.quick.data
+        for key, cx, pill, lab in self.quick_pills():
+            if lab.contains(pt) and key == "volume" and self.vol.data.get("ok"):
+                self.vol.set("master", mute=not self.vol.data.get("mute"))   # etikete tıkla: sessiz
+                self.update()
+                return
+        for (key, icon, label), r in self.quick_tiles():
+            if not r.contains(pt):
+                continue
+            if key in ("wifi", "bt"):
+                if qd.get(key) is False:
+                    self.quick.send(key, True)               # kapalıysa aç, listeyi göster
+                self.open_quick_sub(key)
+            elif key == "power":
+                cur = qd.get("power")
+                if cur in QuickWatcher.POWER:
+                    self.quick.send("guc", QuickWatcher.POWER[(QuickWatcher.POWER.index(cur) + 1) % 3])
+            elif key == "snip":
+                send_win_keys(0x10, 0x53)                  # Win+Shift+S
+            elif key == "lock":
+                ctypes.windll.user32.LockWorkStation()
+            elif key == "win":
+                send_win_keys(0x41)                        # Win+A
+            self.update()
+            return
+
+    # --- bildirim geçmişi ---
+    N_ROW = 58
+    N_HEAD = 40
+    N_ROWS = 3
+    GUN = ("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")
+    AY = ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül",
+          "Ekim", "Kasım", "Aralık")
+
+    def notif_items(self):
+        return self.notifs.history
+
+    def notif_page_h(self):
+        n = len(self.notif_items())
+        return self.N_HEAD + min(max(n, 1), self.N_ROWS) * self.N_ROW + 10
+
+    def notif_row_rect(self, i):
+        x1 = (W - self.w) / 2
+        y = self.N_HEAD + (i - self.notif_scroll) * self.N_ROW
+        return QRectF(x1 + 10, y, self.w - 20, self.N_ROW - 4)
+
+    def notif_head_geom(self):
+        x2 = (W + self.w) / 2
+        return QRectF(x2 - 16 - 104, 6, 104, 28)          # "Tümünü temizle"
+
+    def notif_logo_pm(self, n):
+        key = (n["id"], self.devicePixelRatioF())
+        pm = self._notif_logos.get(key)
+        if pm is None and n.get("logo"):
+            img = QImage.fromData(n["logo"])
+            pm = logo_tile(img, 30, self.devicePixelRatioF(), 0.86) if not img.isNull() else False
+            self._notif_logos[key] = pm
+        return pm or None
+
+    def fmt_notif_time(self, ts):
+        lt = time.localtime(ts)
+        now = time.localtime()
+        hm = time.strftime("%H:%M", lt)
+        if lt.tm_yday == now.tm_yday and lt.tm_year == now.tm_year:
+            return hm
+        if time.time() - ts < 2 * 86400 and (now.tm_yday - lt.tm_yday) % 365 == 1:
+            return "Dün " + hm
+        return f"{lt.tm_mday} {self.AY[lt.tm_mon - 1][:3]} {hm}"
+
+    def draw_notif_page(self, p, x1, x2, h):
+        lt = time.localtime()
+        self.text(p, x1 + 20, 21, f"{lt.tm_mday} {self.AY[lt.tm_mon - 1]} {self.GUN[lt.tm_wday]}",
+                  self.f_n_title, "#ffffff", "w")
+        items = self.notif_items()
+        mpos = QPointF(self.mapFromGlobal(QCursor.pos()))
+        mpt = QPointF(mpos.x(), mpos.y() - TAB_H)
+        if items:
+            hr = self.notif_head_geom()
+            hov = hr.contains(mpt)
+            if hov:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(255, 255, 255, 24))
+                p.drawRoundedRect(hr, 9, 9)
+            self.text(p, hr.center().x(), hr.center().y(), "Tümünü temizle", self.f_tiny,
+                      T.INK if hov else T.INK_2, "c")
+        if not items:
+            st = self.notif_status_text()
+            self.text(p, W / 2, self.N_HEAD + self.N_ROW / 2 - 4, st or "Yeni bildirim yok",
+                      self.f_artist, T.BAD if st else T.INK_2, "c")
+            return
+        self.notif_scroll = max(0, min(self.notif_scroll, len(items) - self.N_ROWS))
+        p.save()
+        p.setClipRect(QRectF(x1, self.N_HEAD - 2, self.w, self.N_ROWS * self.N_ROW + 2))
+        for i, n in enumerate(items):
+            if not (self.notif_scroll <= i < self.notif_scroll + self.N_ROWS):
+                continue
+            r = self.notif_row_rect(i)
+            hov = r.contains(mpt)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 30 if hov else 16))
+            p.drawRoundedRect(r, 12, 12)
+            pm = self.notif_logo_pm(n)
+            ix, iy = r.x() + 12, r.center().y() - 15
+            if pm:
+                p.drawPixmap(QPointF(ix, iy), pm)
+            else:
+                p.setBrush(QColor(T.ICE_DEEP))
+                p.drawRoundedRect(QRectF(ix, iy, 30, 30), 9, 9)
+                self.text(p, ix + 15, iy + 15, (n["app"] or "?")[:1].upper(), self.f_letter, "#ffffff", "c")
+            tx = ix + 30 + 12
+            tw = r.right() - 12 - tx
+            when = self.fmt_notif_time(n["ts"])
+            ww = QFontMetrics(self.f_tiny).horizontalAdvance(when) + 6
+            close_r = QRectF(r.right() - 30, r.y() + 4, 24, 20)
+            self.text(p, tx, r.y() + 13, n["app"] or "Bildirim", self.f_tiny, T.INK_2, "w", tw - ww - 26)
+            if hov:
+                ch = close_r.contains(mpt)
+                if ch:
+                    p.setBrush(QColor(255, 255, 255, 34))
+                    p.drawRoundedRect(close_r, 7, 7)
+                pen = QPen(T.INK if ch else T.INK_2, 1.4)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                p.setPen(pen)
+                c = close_r.center()
+                p.drawLine(QPointF(c.x() - 3.5, c.y() - 3.5), QPointF(c.x() + 3.5, c.y() + 3.5))
+                p.drawLine(QPointF(c.x() + 3.5, c.y() - 3.5), QPointF(c.x() - 3.5, c.y() + 3.5))
+                p.setPen(Qt.PenStyle.NoPen)
+            else:
+                self.text(p, r.right() - 12, r.y() + 13, when, self.f_tiny, T.INK_3, "e")
+            self.text(p, tx, r.y() + 30, n["title"] or n["body"], self.f_n_title, "#ffffff", "w", tw)
+            if n["title"] and n["body"]:
+                self.text(p, tx, r.y() + 45, n["body"], self.f_tiny, QColor(255, 255, 255, 190), "w", tw)
+        p.restore()
+        if len(items) > self.N_ROWS:
+            area = self.N_ROWS * self.N_ROW
+            th = area * self.N_ROWS / len(items)
+            ty = self.N_HEAD + (area - th) * self.notif_scroll / (len(items) - self.N_ROWS)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 60))
+            p.drawRoundedRect(QRectF(x2 - 6, ty, 3, th), 1.5, 1.5)
+
+    def open_notif_app(self, n):
+        """Bildirime tıklanınca: uygulamasını aç, bildirimi merkezden kaldır."""
+        aumid = n.get("aumid")
+        if aumid:
+            try:
+                os.startfile("shell:AppsFolder\\" + aumid)
+            except Exception as e:
+                print("Uygulama açılamadı:", aumid, e)
+        if n.get("id") is not None:
+            self.notifs.cmds.put(("remove", n["id"]))
+            self.notifs.history = [h for h in self.notifs.history if h.get("id") != n["id"]]
+        if self.pinned:
+            self.unpin()
+
+    def notif_page_click(self, pos):
+        pt = QPointF(pos.x(), pos.y() - TAB_H)
+        items = self.notif_items()
+        if items and self.notif_head_geom().contains(pt):
+            self.notifs.cmds.put(("clear", None))
+            self.notifs.history = []
+            self.update()
+            return
+        for i, n in enumerate(items):
+            if not (self.notif_scroll <= i < self.notif_scroll + self.N_ROWS):
+                continue
+            r = self.notif_row_rect(i)
+            if not r.contains(pt):
+                continue
+            if QRectF(r.right() - 30, r.y() + 4, 24, 20).contains(pt):   # ×: yalnızca kaldır
+                self.notifs.cmds.put(("remove", n["id"]))
+                self.notifs.history = [h for h in items if h["id"] != n["id"]]
+            else:
+                self.open_notif_app(n)
+            self.update()
+            return
+
+    # --- Wi-Fi / Bluetooth listesi ---
+    SUB_ROW = 34
+    SUB_HEAD = 40
+    SUB_ROWS = 5
+
+    def quick_sub_items(self):
+        """Listede gösterilecek satırlar: dict(key, name, icon, status, dim, action)."""
+        kind = self.quick_sub
+        lst = self.quick.lists.get(kind) or {}
+        on = self.quick.data.get(kind)
+        out = []
+        if on is False:
+            return out
+        conn = self.quick.connecting
+        res = self.quick.results
+        if kind == "wifi":
+            for n in lst.get("networks", []):
+                k = n["ssid"]
+                if k in conn:
+                    st = "Kesiliyor…" if conn[k] == "kes" else "Bağlanıyor…"
+                elif n["connected"]:
+                    st = "Bağlı"
+                elif k in res and not res[k].get("ok"):
+                    st = res[k].get("err") or "Bağlanılamadı"
+                elif n["saved"]:
+                    st = "Kayıtlı"
+                else:
+                    st = ""
+                out.append({"key": k, "name": k, "icon": ("wifi", n["bars"]), "status": st,
+                            "on": n["connected"], "lock": n["secure"], "dim": False, "item": n})
+        else:
+            icons = {"audio": "headset", "input": "mouse", "phone": "phone"}
+            for d in lst.get("devices", []):
+                k = d["id"]
+                if k in conn:
+                    st = "Ayrılıyor…" if conn[k] == "kes" else "Bağlanıyor…"
+                elif k in res and not res[k].get("ok"):
+                    st = res[k].get("err") or "Bağlanılamadı"
+                else:
+                    st = "Bağlı" if d["connected"] else ("Bağlan" if d["can_connect"] else "Bağlı değil")
+                out.append({"key": k, "name": d["name"] or "Adsız cihaz",
+                            "icon": (icons.get(d["kind"], "device"), None), "status": st,
+                            "on": d["connected"], "lock": False, "dim": not d["can_connect"], "item": d})
+            out.append({"key": "+pair", "name": "Yeni cihaz eşle", "icon": ("plus", None),
+                        "status": "", "on": False, "lock": False, "dim": False, "item": None})
+        return out
+
+    def quick_sub_h(self):
+        n = len(self.quick_sub_items())
+        rows = min(max(n, 1), self.SUB_ROWS)
+        return self.SUB_HEAD + rows * self.SUB_ROW + 12
+
+    def open_quick_sub(self, kind):
+        self.quick_sub = kind
+        self.quick_scroll = 0
+        self.quick.fetch(kind)
+        self.page_a = 0.0
+        self.page_anim.stop()
+        self.page_anim.start()
+        self.update()
+
+    def quick_sub_geom(self):
+        x1, x2 = (W - self.w) / 2, (W + self.w) / 2
+        back = QRectF(x1 + 10, 4, 120, 32)
+        sw = QRectF(x2 - 16 - 40, 9, 40, 22)
+        return back, sw
+
+    def quick_row_rect(self, i):
+        x1, x2 = (W - self.w) / 2, (W + self.w) / 2
+        y = self.SUB_HEAD + (i - self.quick_scroll) * self.SUB_ROW
+        return QRectF(x1 + 10, y, self.w - 20, self.SUB_ROW - 2)
+
+    def draw_wifi_bars(self, p, cx, cy, bars, col):
+        dim = QColor(col)
+        dim.setAlpha(70)
+        for i, r_ in enumerate((3.5, 7.0, 10.5)):
+            pen = QPen(QColor(col) if bars >= i + 2 or (i == 0 and bars >= 1) else dim, 1.5)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawArc(QRectF(cx - r_, cy + 4 - r_, 2 * r_, 2 * r_), 50 * 16, 80 * 16)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(col))
+        p.drawEllipse(QPointF(cx, cy + 4), 1.3, 1.3)
+
+    def draw_quick_sub(self, p, x1, x2, h):
+        kind = self.quick_sub
+        ink = self.accent_ink()
+        back, sw = self.quick_sub_geom()
+        T.draw_icon(p, "back", back.x() + 10, back.center().y(), 12, T.INK, 1.6)
+        self.text(p, back.x() + 24, back.center().y(), "Wi-Fi" if kind == "wifi" else "Bluetooth",
+                  self.f_n_title, "#ffffff", "w")
+        on = self.quick.data.get(kind)
+        # anahtar
+        path = QPainterPath()
+        path.addRoundedRect(sw, sw.height() / 2, sw.height() / 2)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(ink) if on else QColor(255, 255, 255, 46))
+        p.drawPath(path)
+        kx = sw.right() - 11 if on else sw.x() + 11
+        p.setBrush(QColor(16, 22, 32) if on else QColor(255, 255, 255, 220))
+        p.drawEllipse(QPointF(kx, sw.center().y()), 7, 7)
+
+        items = self.quick_sub_items()
+        lst = self.quick.lists.get(kind)
+        if on is False:
+            self.text(p, W / 2, self.SUB_HEAD + self.SUB_ROW / 2,
+                      ("Wi-Fi" if kind == "wifi" else "Bluetooth") + " kapalı", self.f_artist, T.INK_2, "c")
+            return
+        if not items or (kind == "bt" and len(items) == 1 and lst is None):
+            msg = "Ağlar aranıyor…" if kind == "wifi" else "Cihazlar aranıyor…"
+            if lst is not None and not lst.get("ok"):
+                msg = lst.get("err") or "Liste alınamadı"
+            elif lst is not None:
+                msg = "Ağ bulunamadı" if kind == "wifi" else "Eşleşmiş cihaz yok"
+            self.text(p, W / 2, self.SUB_HEAD + self.SUB_ROW / 2, msg, self.f_artist, T.INK_2, "c")
+            if kind == "wifi":
+                return
+        self.quick_scroll = max(0, min(self.quick_scroll, len(items) - self.SUB_ROWS))
+        mpos = QPointF(self.mapFromGlobal(QCursor.pos()))
+        mpt = QPointF(mpos.x(), mpos.y() - TAB_H)
+        p.save()
+        p.setClipRect(QRectF(x1, self.SUB_HEAD - 2, self.w, self.SUB_ROWS * self.SUB_ROW + 2))
+        for i, it in enumerate(items):
+            if not (self.quick_scroll <= i < self.quick_scroll + self.SUB_ROWS):
+                continue
+            r = self.quick_row_rect(i)
+            hov = r.contains(mpt) and not it["dim"]
+            if it["on"] or hov:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(255, 255, 255, 30 if it["on"] else 18))
+                p.drawRoundedRect(r, 10, 10)
+            col = QColor(ink) if it["on"] else (T.INK_3 if it["dim"] else T.INK)
+            icon, bars = it["icon"]
+            cy = r.center().y()
+            if icon == "wifi":
+                self.draw_wifi_bars(p, r.x() + 18, cy - 1, bars, col)
+            else:
+                T.draw_icon(p, icon, r.x() + 18, cy, 13, col, 1.5)
+            st = it["status"]
+            stw = QFontMetrics(self.f_tiny).horizontalAdvance(st) + 8 if st else 0
+            name_w = r.width() - 40 - stw - (16 if it["lock"] else 0)
+            self.text(p, r.x() + 36, cy, it["name"], self.f_artist,
+                      "#ffffff" if not it["dim"] else T.INK_2, "w", name_w)
+            if it["lock"]:
+                nw = min(QFontMetrics(self.f_artist).horizontalAdvance(it["name"]), name_w)
+                T.draw_icon(p, "lock_s", r.x() + 36 + nw + 10, cy, 9, T.INK_3, 1.3)
+            if st:
+                bad = st not in ("Bağlı", "Kayıtlı", "Bağlan", "Bağlı değil", "Bağlanıyor…",
+                                 "Kesiliyor…", "Ayrılıyor…")
+                self.text(p, r.right() - 10, cy, st, self.f_tiny,
+                          QColor(ink) if st == "Bağlı" else (T.BAD if bad else T.INK_2), "e")
+        p.restore()
+        if len(items) > self.SUB_ROWS:                 # kaydırma çubuğu
+            area = self.SUB_ROWS * self.SUB_ROW
+            th = area * self.SUB_ROWS / len(items)
+            ty = self.SUB_HEAD + (area - th) * self.quick_scroll / (len(items) - self.SUB_ROWS)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 60))
+            p.drawRoundedRect(QRectF(x2 - 6, ty, 3, th), 1.5, 1.5)
+
+    def quick_sub_click(self, pos):
+        pt = QPointF(pos.x(), pos.y() - TAB_H)
+        kind = self.quick_sub
+        back, sw = self.quick_sub_geom()
+        if back.contains(pt):
+            self.quick_sub = None
+            self.page_a = 0.0
+            self.page_anim.stop()
+            self.page_anim.start()
+            self.update()
+            return
+        if sw.adjusted(-6, -6, 6, 6).contains(pt):
+            on = self.quick.data.get(kind)
+            if on is not None:
+                self.quick.send(kind, not on)
+                self.quick.lists.pop(kind, None)
+                if not on:
+                    QTimer.singleShot(2500, lambda: self.quick.fetch(kind))
+            self.update()
+            return
+        if pt.y() < self.SUB_HEAD:
+            return
+        items = self.quick_sub_items()
+        for i, it in enumerate(items):
+            if not (self.quick_scroll <= i < self.quick_scroll + self.SUB_ROWS):
+                continue
+            if not self.quick_row_rect(i).contains(pt):
+                continue
+            k = it["key"]
+            if k in self.quick.connecting:
+                return
+            if k == "+pair":
+                os.startfile("ms-settings:bluetooth")
+                return
+            if kind == "wifi":
+                n = it["item"]
+                if n["connected"]:
+                    self.quick.connect("wifi", k, on=False)
+                elif n["secure"] and not n["saved"]:
+                    self.ask_wifi_password(k)
+                else:
+                    self.quick.results.pop(k, None)
+                    self.quick.connect("wifi", k)
+                    self.watch_wifi_result(k)
+            else:
+                d = it["item"]
+                if d["can_connect"]:
+                    self.quick.results.pop(k, None)
+                    self.quick.connect("bt", k, on=not d["connected"])
+            self.update()
+            return
+
+    def watch_wifi_result(self, ssid, tries=0):
+        """Bağlanma bitince: şifre gerekiyorsa sor, değilse sonucu göster."""
+        if ssid in self.quick.connecting and tries < 120:
+            QTimer.singleShot(250, lambda: self.watch_wifi_result(ssid, tries + 1))
+            return
+        self.update()
+        res = self.quick.results.get(ssid) or {}
+        if res.get("need_password"):
+            self.ask_wifi_password(ssid, wrong=bool(res.get("err") == "Şifre yanlış"))
+
+    def ask_wifi_password(self, ssid, wrong=False):
+        if self._quick_dialog is not None:
+            return
+        dlg = WifiPasswordDialog(ssid, wrong)
+        g = self.geometry()
+        dlg.adjustSize()
+        dlg.move(g.x() + (g.width() - dlg.width()) // 2, g.y() + int(self.h) + 12)
+        self._quick_dialog = dlg
+
+        def done(code):
+            self._quick_dialog = None
+            if code == QDialog.DialogCode.Accepted and dlg.password():
+                self.quick.results.pop(ssid, None)
+                self.quick.connect("wifi", ssid, password=dlg.password())
+                self.watch_wifi_result(ssid)
+            dlg.deleteLater()
+        dlg.finished.connect(done)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        dlg.edit.setFocus()
+
     def slider_press(self, e):
+        if self.page == "quick" and self.quick_sub:
+            return False
+        if self.page == "quick" and self.expanded and self.h > 60:
+            pt = QPointF(e.position().x(), e.position().y() - TAB_H)
+            for key, cx, pill, lab in self.quick_pills():
+                if pill.adjusted(-8, -4, 8, 4).contains(pt) and self.quick_value(key) is not None:
+                    self._slider = ("q", key)
+                    self._slider_last = -1.0
+                    self.slider_set(self._slider, pt.y())
+                    return True
+            return False
         if not (self.page == "vol" and self.expanded and self.h > 60 and self.vol.data.get("ok")):
             return False
         pt = QPointF(e.position().x(), e.position().y() - TAB_H)
@@ -2694,6 +3486,19 @@ class Island(QWidget):
         self._slider = None
 
     def slider_set(self, i, y):
+        if isinstance(i, tuple):                          # hızlı ayarlar kaydırıcısı
+            key = i[1]
+            pill = next(pl for k, cx, pl, lab in self.quick_pills() if k == key)
+            v = round(clamp01((pill.bottom() - y) / pill.height()) * 100) / 100
+            if abs(v - self._slider_last) < 0.01:
+                return
+            self._slider_last = v
+            if key == "brightness":
+                self.quick.send("parlaklik", int(round(v * 100)))
+            else:
+                self.vol.set("master", value=v, mute=False if self.vol.data.get("mute") else None)
+            self.update()
+            return
         items = self.vol_items()
         if not (0 <= i < len(items)):
             return
@@ -2711,10 +3516,19 @@ class Island(QWidget):
         """ada_ayar.json içindeki ayarları uygular (ayarlar uygulaması bu dosyayı yazar)."""
         global NOTIF_SECONDS, DARKEN, ACCENT, ACCENT_STRENGTH, BG_FILE
         global AUTO_LOCATION, MANUAL_PLACE, PAGES, WEATHER_MINUTES, ISLAND_SHAPE
-        global GLASS_TINT, GLASS_BLUR
+        global GLASS_TINT, GLASS_BLUR, MAX_RAD
         d = load_json(PREFS_PATH, {})
         if not isinstance(d, dict):
             return
+        try:
+            new_rad = max(8, min(40, int(d.get("corner_radius", MAX_RAD))))
+        except (TypeError, ValueError):
+            new_rad = MAX_RAD
+        if new_rad != MAX_RAD:
+            MAX_RAD = new_rad
+            self._rgn_key = None
+            if live:
+                self.update()
 
         def num(key, cur, lo, hi):
             try:
@@ -2768,6 +3582,14 @@ class Island(QWidget):
             WEATHER_MINUTES = new_min
             loc_changed = True                       # yeni aralıkla hemen yenile
         tabs = d.get("tabs")
+        if isinstance(tabs, list) and "quick" not in tabs and not d.get("quick_tab_seen"):
+            # 1.0: yeni "Hızlı ayarlar" sekmesi bir kez eklenir; kullanıcı kapatırsa kapalı kalır
+            tabs = list(tabs)
+            tabs.insert(1 if tabs[:1] == ["main"] else 0, "quick")
+            try:
+                T.update_json(os.path.join(HERE, "ada_ayar.json"), tabs=tabs, quick_tab_seen=True)
+            except Exception:
+                pass
         if isinstance(tabs, list):
             valid = [t for t in tabs if t in ALL_PAGES]
             if "main" not in valid:
@@ -2942,6 +3764,55 @@ class Island(QWidget):
         self.text(p, tx, h * 0.50, n["title"], self.f_n_title, "#ffffff", "w", mw)
         self.text(p, tx, h * 0.75, n["body"], self.f_n_body, QColor(255, 255, 255, 210), "w", mw)
 
+    # --- görev çubuğundan açma (WM_COPYDATA, dwData=2: sayfa adı) ---
+    def nativeEvent(self, event_type, message):
+        try:
+            if event_type == b"windows_generic_MSG":
+                msg = ctypes.wintypes.MSG.from_address(int(message))
+                if msg.message == 0x004A:
+                    class _CDS(ctypes.Structure):
+                        _fields_ = [("dwData", ctypes.c_size_t), ("cbData", ctypes.c_uint32),
+                                    ("lpData", ctypes.c_void_p)]
+                    cds = _CDS.from_address(msg.lParam)
+                    if cds.dwData == 2:
+                        page = ctypes.string_at(cds.lpData, cds.cbData).decode("utf-8", "replace")
+                        QTimer.singleShot(0, lambda: self.pin_open(page))
+                        return True, 1
+        except Exception as e:
+            print("Çubuk mesajı okunamadı:", e)
+        return False, 0          # not: super().nativeEvent bu PyQt6 sürümünde çöküyor
+
+    def pin_open(self, page):
+        t, last = self._unpin_at
+        if self.pinned == page or (last == page and time.time() - t < 0.5):
+            self.unpin()                             # aynı düğmeye yeniden basıldı: kapat
+            self._unpin_at = (0.0, None)
+            return
+        if page not in ALL_PAGES:
+            return
+        self.pinned = page
+        self.notif_cur = None
+        if self.page != page:
+            self.set_page(page)
+        self.expanded = True
+        self.set_target(self.page_size())
+        self.update()
+
+    def unpin(self):
+        if self.pinned:
+            self._unpin_at = (time.time(), self.pinned)
+        self.pinned = None
+
+    def check_unpin(self, inside):
+        """Ada dışına tıklanınca ya da Esc'ye basılınca çubuktan açılan sayfayı kapat."""
+        if not self.pinned or self._quick_dialog is not None:
+            return
+        ks = ctypes.windll.user32.GetAsyncKeyState
+        if (ks(0x01) & 0x8000 or ks(0x02) & 0x8000) and not inside:
+            self.unpin()
+        elif ks(0x1B) & 0x8000:
+            self.unpin()
+
     # --- fare ---
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:     # tıklama mı sürükleme mi: bırakınca belli olur
@@ -3035,7 +3906,9 @@ class Island(QWidget):
             elif rem is not None and chosen == rem:
                 self.remove_shortcut(idx)
             return
-        if self.notif_cur:                 # bildirime tıkla: kapat
+        if self.notif_cur:                 # bildirime tıkla: uygulamasını aç ve kapat
+            if e.button() == Qt.MouseButton.LeftButton:
+                self.open_notif_app(self.notif_cur)
             self.notif_cur = None
             self.update()
             return
@@ -3059,6 +3932,15 @@ class Island(QWidget):
             return
         if self.expanded and self.h > 60 and self.page in ("pomo", "clip"):
             self.list_page_click(e.position())
+            return
+        if self.expanded and self.h > 60 and self.page == "notif":
+            self.notif_page_click(e.position())
+            return
+        if self.expanded and self.h > 60 and self.page == "quick" and self.quick_sub:
+            self.quick_sub_click(e.position())
+            return
+        if self.expanded and self.h > 60 and self.page == "quick":
+            self.quick_click(e.position())
             return
         if not (self.expanded and self.h > 60 and info["title"] and self.page == "main"):
             return
@@ -3087,6 +3969,7 @@ class Island(QWidget):
     def set_page(self, page):
         if page == self.page:
             return
+        self.quick_sub = None
         self.page = page
         self.page_a = 0.0
         self.page_anim.stop()
@@ -3098,6 +3981,19 @@ class Island(QWidget):
         self.update()
 
     def wheelEvent(self, e):
+        if self.page == "notif" and self.expanded:
+            step = -1 if e.angleDelta().y() > 0 else 1
+            self.notif_scroll = max(0, min(self.notif_scroll + step, len(self.notif_items()) - self.N_ROWS))
+            self.update()
+            e.accept()
+            return
+        if self.page == "quick" and self.quick_sub and self.expanded:
+            n = len(self.quick_sub_items())
+            step = -1 if e.angleDelta().y() > 0 else 1
+            self.quick_scroll = max(0, min(self.quick_scroll + step, n - self.SUB_ROWS))
+            self.update()
+            e.accept()
+            return
         if self.page == "pomo" and self.expanded and self.notes_wheel(e):
             e.accept()
             return
@@ -3182,7 +4078,32 @@ class Island(QWidget):
                 self._eq_t = now
                 self.update()
         big = self.expanded and self.h > 60
-        vol_on = big and self.page == "vol"
+        vol_on = big and self.page in ("vol", "quick")
+        quick_on = big and self.page == "quick"
+        if quick_on != self.quick.active:
+            self.quick.active = quick_on
+            if quick_on:
+                self.quick.wake.set()
+        if big and self.page == "notif":
+            mp = QPointF(self.mapFromGlobal(QCursor.pos()))
+            key = (self.notifs.version, len(self.notifs.history), int(mp.x()) // 6, int(mp.y()) // 6)
+            if key != getattr(self, "_notif_seen", None):
+                self._notif_seen = key
+                self.update()
+        seen = (self.quick.data, self.quick.lists, self.quick.connecting, self.quick.results)
+        if quick_on and seen != getattr(self, "_quick_seen", None):
+            self._quick_seen = seen                        # arka planda gelen durum: yeniden çiz
+            self.update()
+        if quick_on and self.quick_sub:
+            every = 10.0 if self.quick_sub == "wifi" else 4.0
+            if time.time() - self.quick.list_at.get(self.quick_sub, 0) > every:
+                self.quick.fetch(self.quick_sub)
+            mp = QPointF(self.mapFromGlobal(QCursor.pos()))
+            hv = next((i for i in range(len(self.quick_sub_items()))
+                       if self.quick_row_rect(i).contains(QPointF(mp.x(), mp.y() - TAB_H))), -1)
+            if hv != getattr(self, "_quick_hover", -1):
+                self._quick_hover = hv                     # satır vurgusu
+                self.update()
         sys_on = big and self.page == "sys"
         if vol_on != self.vol.active:
             self.vol.active = vol_on
@@ -3230,6 +4151,9 @@ class Island(QWidget):
             want = CHARGE
         else:
             inside = inside or self._slider is not None     # kaydırıcıyı tutarken ada açık kalsın
+            inside = inside or self._quick_dialog is not None   # şifre sorulurken de açık kalsın
+            self.check_unpin(inside)
+            inside = inside or self.pinned is not None          # çubuktan açıldıysa açık kalsın
             self.expanded = inside
             if not inside and self.page != "main":
                 self.set_page("main")

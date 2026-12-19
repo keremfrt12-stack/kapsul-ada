@@ -1,4 +1,4 @@
-# Dinamik Ada v0.4 beta
+# Dinamik Ada v1.0
 # Python
 __pycache__/
 *.py[cod]
@@ -36,6 +36,13 @@ kapsul.jpg
 *.eski
 ada_durum.json
 gorev_sabit.json
+_gorev.xml
+
+# Simge ve ekran önbelleği (her bilgisayarda yeniden oluşur)
+simge_onbellek/
+
+# Rust görev çubuğunun derleme çıktısı
+gorev_rs/target/
 
 # Derleme çıktıları (exe GitHub Releases'e zip olarak konur)
 build_tmp/

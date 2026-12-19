@@ -1,4 +1,4 @@
-# Dinamik Ada v0.4 beta
+# Dinamik Ada v1.0
 """Dinamik Ada görev çubuğu: ekranın altında yüzen, adayla aynı buzlu camdan görev çubuğu.
 
 Çalıştırma:   python gorev_cubugu.py   (ya da Ayarlar > Görev çubuğu > Başlat)
@@ -35,13 +35,25 @@ try:
 except Exception:
     psutil = None
 
-try:                                   # medya bilgisi için adanın izleyicisini kullan (yoksa medya bölümü gizli)
-    import island_qt as ISL
-    HAS_MEDIA = True
-except Exception as _e:
-    print("Medya izleyici yüklenemedi:", _e)
-    ISL = None
-    HAS_MEDIA = False
+class _LazyIsland:
+    """island_qt ağır (winrt, asyncio, ssl): görev çubuğu önce çizilsin, ada modülü ilk
+    gerçekten gerektiğinde yüklensin. Açılışta disk yoğunken bu birkaç saniye kazandırır."""
+    _mod = None
+    _failed = False
+
+    def loaded(self):
+        return _LazyIsland._mod is not None
+
+    def __getattr__(self, name):
+        if _LazyIsland._mod is None:
+            import island_qt
+            _LazyIsland._mod = island_qt
+        return getattr(_LazyIsland._mod, name)
+
+
+import importlib.util as _ilu
+HAS_MEDIA = _ilu.find_spec("island_qt") is not None     # medya bilgisi adanın izleyicisinden
+ISL = _LazyIsland() if HAS_MEDIA else None
 
 HERE = T.app_dir()
 PREFS_PATH = os.path.join(HERE, "ada_ayar.json")
@@ -76,11 +88,7 @@ SKIP_EXE = {"textinputhost.exe", "shellexperiencehost.exe", "searchhost.exe",
 
 
 def load_json(path, default):
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return default
+    return T.load_json(path, default)
 
 
 def save_json(path, data):
@@ -94,15 +102,7 @@ def save_json(path, data):
 
 
 def update_prefs(**kw):
-    d = load_json(PREFS_PATH, {})
-    if not isinstance(d, dict):
-        d = {}
-    for k, v in kw.items():
-        if v is None:
-            d.pop(k, None)
-        else:
-            d[k] = v
-    save_json(PREFS_PATH, d)
+    T.update_json(PREFS_PATH, **kw)
 
 
 # ------------------------- pencereler -------------------------
@@ -302,7 +302,8 @@ def set_native_hidden(hide):
                 orig = _appbar_state()
                 update_prefs(native_tb_state=orig)
             _saved_abstate = orig
-            _appbar_state(orig | 0x1)                                   # ABS_AUTOHIDE
+            if not (_appbar_state() & 0x1):     # zaten "otomatik gizle"deyse Gezgin'i bekletme
+                _appbar_state(orig | 0x1)                               # ABS_AUTOHIDE
         else:
             if _saved_abstate is not None:
                 _appbar_state(_saved_abstate)
@@ -449,6 +450,7 @@ class Taskbar(QWidget):
         """media: adanın MediaWatcher'ı (aynı süreçte çalışırken ikinci izleyici açılmasın).
         embedded: Dinamik Ada uygulamasının içinde; kapanınca uygulamayı değil yalnızca çubuğu kapatır."""
         super().__init__()
+        self.setWindowTitle("DinamikAda.GorevCubugu")     # hızlı başlatıcı bu pencereyi bekler
         self.embedded = embedded
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint
                             | Qt.WindowType.WindowStaysOnTopHint
@@ -462,7 +464,12 @@ class Taskbar(QWidget):
         if not os.path.exists(PINS_PATH):          # ilk açılış: Windows'un sabitlediklerini aynen al
             save_json(PINS_PATH, T.native_pins())
         self.pins = [p for p in load_json(PINS_PATH, []) if isinstance(p, str)]
-        self._keys = {}                            # yol -> uygulama anahtarı (önbellek)
+        # yol -> uygulama anahtarı. Kısayol hedefini çözmek Windows kabuğuna soruyor; açılışta
+        # kabuk meşgulken yavaş, bu yüzden diskte de saklanıyor.
+        self._keys_path = os.path.join(HERE, "simge_onbellek", "anahtarlar.json")
+        k = load_json(self._keys_path, {})
+        self._keys = k if isinstance(k, dict) else {}
+        self._keys_dirty = False
         self._names = {}
         self.peeking = False                       # ⌃: Windows çubuğu geçici olarak açık
         self._peek_until = 0.0
@@ -480,7 +487,7 @@ class Taskbar(QWidget):
         self.f_time = T.font(10, QFont.Weight.DemiBold)
         self.f_date = T.font(8.5)
         self.media = media
-        if self.media is None and HAS_MEDIA:
+        if self.media is None and HAS_MEDIA and not embedded:   # gömülüyken ana uygulama verir
             try:
                 self.media = ISL.MediaWatcher()
                 self.media.start()
@@ -670,9 +677,10 @@ class Taskbar(QWidget):
         self._rgn_key = None
         self.update()
 
-    def bar_rect(self):
+    def bar_rect(self, win_w=None):
         w = self.content_width()
-        return QRectF((self.width() - w) / 2, WIN_H - MARGIN - BAR_H, w, BAR_H)
+        win_w = self.width() if win_w is None else win_w
+        return QRectF((win_w - w) / 2, WIN_H - MARGIN - BAR_H, w, BAR_H)
 
     def sync_region(self, r):
         if not self._blur_ok:
@@ -726,7 +734,7 @@ class Taskbar(QWidget):
                 self.icons.clear()
                 self._sig = None
                 self.refresh()
-        fs = ISL.foreground_is_fullscreen(int(self.winId())) if HAS_MEDIA else False
+        fs = ISL.foreground_is_fullscreen(int(self.winId())) if (HAS_MEDIA and ISL.loaded()) else False
         if fs and self.isVisible():
             self.hide()
         elif not fs and not self.isVisible():
@@ -765,18 +773,71 @@ class Taskbar(QWidget):
         changed = sig != getattr(self, "_sig", None)
         self._sig = sig
         self.groups, self.fg = groups, fg
+        snap_sig = (tuple(g["key"] for g in groups if g["pinned"]), round(self.tint, 2),
+                    self.devicePixelRatioF(), self.bat is None, len(self.icons))
+        if snap_sig != getattr(self, "_snap_sig", None):     # sabitler değişti: görüntüyü yenile
+            self._snap_sig = snap_sig
+            QTimer.singleShot(3000, self.save_snapshot)
         self.update_art()
         if changed:
             if int(self.content_width()) + 2 != self.width():
                 self.place()
             self.update()
 
+    def save_snapshot(self):
+        """Hızlı başlatıcı (DinamikAdaBaslat.exe) açılışta Python yüklenene kadar bu görüntüyü
+        gösterir: yalnızca sabitler, saat ve pil yazısı yok (saati başlatıcı kendisi yazar)."""
+        saved = (self.groups, self.hover, self.pressed, self.media, self.fg)
+        try:
+            self.groups = [dict(g, wins=[]) for g in self.groups if g["pinned"]]
+            self.hover = self.pressed = None
+            self.media, self.fg, self._snapping = None, 0, True
+            dpr = self.devicePixelRatioF()
+            w = int(self.content_width()) + 2
+            img = QImage(int(round(w * dpr)), int(round(WIN_H * dpr)),
+                         QImage.Format.Format_ARGB32_Premultiplied)
+            img.setDevicePixelRatio(dpr)
+            img.fill(0)
+            self._paint(QPainter(img), w, snap=True)
+        except Exception as e:
+            print("Başlatıcı görüntüsü çizilemedi:", e)
+            return
+        finally:
+            self.groups, self.hover, self.pressed, self.media, self.fg = saved
+            self._snapping = False
+        g = QApplication.primaryScreen().geometry()
+        x, y = g.x() + (g.width() - w) // 2, self.y_for(0)
+        c = getattr(self, "_snap_clock", QRectF())
+        d = os.path.join(HERE, "simge_onbellek")
+        try:
+            os.makedirs(d, exist_ok=True)
+            img.save(os.path.join(d, "cubuk.tmp.png"), "PNG")
+            os.replace(os.path.join(d, "cubuk.tmp.png"), os.path.join(d, "cubuk.png"))
+            save_json(os.path.join(d, "cubuk.json"), {
+                "x": int(round(x * dpr)), "y": int(round(y * dpr)),
+                "w": img.width(), "h": img.height(), "dpr": dpr,
+                "clock": [int(round(c.x() * dpr)), int(round(c.y() * dpr)),
+                          int(round((c.width() - 6) * dpr)), int(round(c.height() * dpr))],
+                "time_pt": 10, "date_pt": 8.5})
+        except Exception as e:
+            print("Başlatıcı görüntüsü kaydedilemedi:", e)
+
     def key_of(self, path):
         k = self._keys.get(path)
         if k is None:
             k = T.app_key(path)
             self._keys[path] = k
+            if path.lower().endswith(".lnk"):          # yalnızca yavaş olanları diske yaz
+                self._keys_dirty = True
+                QTimer.singleShot(2000, self.save_keys)
         return k
+
+    def save_keys(self):
+        if not self._keys_dirty:
+            return
+        self._keys_dirty = False
+        os.makedirs(os.path.dirname(self._keys_path), exist_ok=True)
+        save_json(self._keys_path, {p: k for p, k in self._keys.items() if p.lower().endswith(".lnk")})
 
     def name_of(self, path):
         n = self._names.get(path)
@@ -805,6 +866,11 @@ class Taskbar(QWidget):
             if not img.isNull():
                 self._art = ISL.masked_pixmap(img, 30, self.devicePixelRatioF(), 7)
 
+    def _icon_cache_path(self, key, px):
+        import hashlib
+        h = hashlib.sha1(f"{key}|{px}".encode("utf-8", "replace")).hexdigest()[:20]
+        return os.path.join(HERE, "simge_onbellek", h + ".png")
+
     def group_icon(self, g):
         key = g["key"]
         pm = self.icons.get(key)
@@ -812,6 +878,13 @@ class Taskbar(QWidget):
             return pm
         dpr = self.devicePixelRatioF()
         px = int(round(ICON * dpr))
+        cache = None if key.startswith("hwnd:") else self._icon_cache_path(key, px)
+        if cache and os.path.exists(cache):             # diskteki önbellek: Windows'a sormadan anında
+            pm = QPixmap(cache)
+            if not pm.isNull():
+                pm.setDevicePixelRatio(dpr)
+                self.icons[key] = pm
+                return pm
         pm = None
         if key.startswith("hwnd:") and g["wins"]:
             pm = window_icon(g["wins"][0][0])
@@ -831,10 +904,18 @@ class Taskbar(QWidget):
                 pm = window_icon(g["wins"][0][0])
         if pm is None or pm.isNull():
             pm = T.icon_pixmap("apps", ICON, T.INK_2, 1.6, dpr)
+            self._icon_fallback = True                 # yedek simgeyi önbelleğe yazma
         pm = pm.scaled(px, px, Qt.AspectRatioMode.KeepAspectRatio,
                        Qt.TransformationMode.SmoothTransformation)
         pm.setDevicePixelRatio(dpr)
         self.icons[key] = pm
+        if cache and not getattr(self, "_icon_fallback", False):
+            try:
+                os.makedirs(os.path.dirname(cache), exist_ok=True)
+                pm.save(cache, "PNG")
+            except Exception:
+                pass
+        self._icon_fallback = False
         return pm
 
     def has_media(self):
@@ -851,14 +932,18 @@ class Taskbar(QWidget):
 
     # --- çizim ---
     def paintEvent(self, e):
-        p = QPainter(self)
+        self._paint(QPainter(self), self.width())
+
+    def _paint(self, p, win_w, snap=False):
+        """snap=True: hızlı başlatıcı için açılıştaki hali (yalnızca sabitler, saat/pil yazısız)."""
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing
                          | QPainter.RenderHint.SmoothPixmapTransform)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        p.fillRect(self.rect(), Qt.GlobalColor.transparent)
+        p.fillRect(QRectF(0, 0, win_w, WIN_H), Qt.GlobalColor.transparent)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-        r = self.bar_rect()
-        self.sync_region(r)
+        r = self.bar_rect(win_w)
+        if not snap:
+            self.sync_region(r)
         path = QPainterPath()
         path.addRoundedRect(r, RADIUS, RADIUS)
         # bulanıklık yok: arkadaki yazılar simgelere karışmasın diye ayarın üstüne okunabilir bir taban
@@ -964,22 +1049,32 @@ class Taskbar(QWidget):
         x += 8
         cr = QRectF(x, cy - 20, 62, 40)
         hot(cr, "clock")
+        if snap:                                   # saati başlatıcı kendisi canlı yazar
+            self._snap_clock = QRectF(cr)
         now = datetime.now()
         p.setFont(self.f_time)
-        p.setPen(QColor("white"))
+        p.setPen(QColor("white") if not snap else QColor(0, 0, 0, 0))
         p.drawText(QRectF(cr.x(), cy - 17, cr.width() - 6, 18),
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, now.strftime("%H:%M"))
         p.setFont(self.f_date)
-        p.setPen(T.INK_2)
+        p.setPen(T.INK_2 if not snap else QColor(0, 0, 0, 0))
         p.drawText(QRectF(cr.x(), cy + 1, cr.width() - 6, 16),
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, now.strftime("%d.%m.%Y"))
 
         T.paint_glass_edge(p, path, r)
         p.end()
+        if snap:
+            return
         self.hits = hits
+        cb = getattr(self, "on_first_paint", None)
+        if cb:                                   # açılış ölçümü için
+            self.on_first_paint = None
+            cb()
 
     def draw_battery(self, p, r, pct, charging):
         """Pil: dolulukla dolan gövde, şarjdayken şimşek; yanında yüzde."""
+        if getattr(self, "_snapping", False):     # başlatıcı görüntüsünde eski yüzde görünmesin
+            return
         bw, bh = 20.0, 10.0
         bx, by = r.x() + 5, r.center().y() - bh / 2
         low = pct <= 20 and not charging

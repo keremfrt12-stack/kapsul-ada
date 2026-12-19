@@ -1,4 +1,4 @@
-# Dinamik Ada v0.4 beta
+# Dinamik Ada v1.0
 """Dinamik Ada Ayarları: adanın ayarları için ayrı uygulama (modern arayüz).
 
 Çalıştırma:   python ada_ayarlari.py
@@ -45,14 +45,17 @@ PREVIEW_W, PREVIEW_H = 360, 120      # adanın arka plan resmi boyutu
 
 ALL_TABS = [("main", "Ana sayfa (saat, hava, müzik)"), ("sys", "Sistem durumu"),
             ("apps", "Uygulamalar"), ("pomo", "Pomodoro ve notlar"),
-            ("clip", "Pano geçmişi"), ("vol", "Ses karıştırıcı")]
+            ("clip", "Pano geçmişi"), ("vol", "Ses karıştırıcı"),
+            ("quick", "Hızlı ayarlar (parlaklık, Wi-Fi, Bluetooth, güç modu)"),
+            ("notif", "Bildirim geçmişi (görev çubuğunda saate tıklayınca da açılır)")]
 
 TASKBAR_SCRIPT = os.path.join(HERE, "gorev_cubugu.py")
 PINS_PATH = os.path.join(HERE, "gorev_sabit.json")   # görev çubuğuna sabitlenen uygulamalar
 
 # kenar çubuğu: (ikon, ad)
 NAV = [("gear", "Genel"), ("pomo", "Pomodoro"), ("notes", "Notlar"), ("look", "Görünüm"),
-       ("weather", "Hava durumu"), ("tabs", "Sekmeler"), ("taskbar", "Görev çubuğu")]
+       ("weather", "Hava durumu"), ("tabs", "Sekmeler"), ("taskbar", "Görev çubuğu"),
+       ("desk", "Masaüstü")]
 
 ACCENT_A = T.ACCENT_DEEP_HEX         # açık anahtar, seçili şekil
 ACCENT_B = T.ACCENT_HEX              # buz mavisi vurgu
@@ -139,11 +142,7 @@ QMenu::item:selected { background: rgba(143, 211, 255, 50); }
 
 # ------------------------- dosya yardımcıları -------------------------
 def load_json(path, default):
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return default
+    return T.load_json(path, default)
 
 
 def save_json(path, data):
@@ -166,11 +165,7 @@ def file_mtime(path):
 
 def update_prefs(**kw):
     """Sadece verilen anahtarları günceller; adanın yazdığı konum (x, y) gibi diğerleri korunur."""
-    d = load_json(PREFS_PATH, {})
-    if not isinstance(d, dict):
-        d = {}
-    d.update(kw)
-    save_json(PREFS_PATH, d)
+    T.update_json(PREFS_PATH, **{k: v for k, v in kw.items()})
 
 
 def python_exe():
@@ -582,6 +577,7 @@ class Ayarlar(QWidget):
         self.build_weather()
         self.build_tabs()
         self.build_taskbar()
+        self.build_desktop()
 
         self.default_status = "Değişiklikler otomatik kaydedilir. Ada açıksa 1-2 saniyede uygulanır."
         self.status.setText(self.default_status)
@@ -628,7 +624,13 @@ class Ayarlar(QWidget):
         tl.addWidget(sub)
         top.addLayout(tl, 1)
         lay.addLayout(top)
-        lay.addSpacing(22)
+        lay.addSpacing(18)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Ayarlarda ara")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self.on_search)
+        lay.addWidget(self.search)
+        lay.addSpacing(10)
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         for i, (ic, name) in enumerate(NAV):
@@ -642,6 +644,11 @@ class Ayarlar(QWidget):
             lay.addWidget(b)
             b.clicked.connect(lambda _=False, k=i: self.stack.setCurrentIndex(k))
         self.nav_group.button(0).setChecked(True)
+        self.no_result = QLabel("Sonuç yok")
+        self.no_result.setObjectName("hint")
+        self.no_result.setContentsMargins(12, 6, 0, 0)
+        self.no_result.hide()
+        lay.addWidget(self.no_result)
         lay.addStretch(1)
         self.pill = QLabel("")
         self.pill.setObjectName("pill")
@@ -706,6 +713,95 @@ class Ayarlar(QWidget):
         self.stack.addWidget(scroll)
         return lay
 
+    # ----- Masaüstü -----
+    def build_desktop(self):
+        lay = self.new_page("Masaüstü", "Duvar kâğıdının üstünde büyük saat, tarih ve küçük bileşenler.")
+        self.section(lay, "Saat")
+        card = Card()
+        self.cb_desk = Toggle(bool(self.prefs.get("desk_on", True)))
+        self.cb_desk.toggled.connect(self.changed)
+        card.add(make_row("Masaüstü saati", "Pencerelerin arkasında, masaüstünde görünür. Win+D ile de kalır.",
+                          self.cb_desk))
+        self.sl_desk = QSlider(Qt.Orientation.Horizontal)
+        self.sl_desk.setRange(60, 160)
+        self.sl_desk.setValue(int(round(float(self.prefs.get("desk_scale", 1.0)) * 100)))
+        self.lb_desk = QLabel(f"%{self.sl_desk.value()}")
+        self.lb_desk.setObjectName("value")
+        self.sl_desk.valueChanged.connect(lambda v: self.lb_desk.setText(f"%{v}"))
+        self.sl_desk.valueChanged.connect(self.changed)
+        card.add(make_row("Boyut", "Saatin ve bileşenlerin büyüklüğü.", self.slider_box(self.sl_desk, self.lb_desk)))
+        reset = QPushButton("Konumu sıfırla")
+        reset.clicked.connect(lambda: (update_prefs(desk_pos=None), self.toast("Saat varsayılan yerine döndü")))
+        card.add(make_row("Konum", "Saati fareyle sürükleyerek taşıyabilirsin.", reset))
+        lay.addWidget(card)
+        self.section(lay, "Bileşenler")
+        card2 = Card()
+        self.cb_desk_wx = Toggle(bool(self.prefs.get("desk_weather", True)))
+        self.cb_desk_wx.toggled.connect(self.changed)
+        card2.add(make_row("Hava durumu", "Saatin altında sıcaklık, durum ve konum.", self.cb_desk_wx))
+        self.cb_desk_sys = Toggle(bool(self.prefs.get("desk_system", False)))
+        self.cb_desk_sys.toggled.connect(self.changed)
+        card2.add(make_row("Sistem kartı", "İşlemci, bellek ve pil (masaüstü bilgisayarda disk) kullanımı.",
+                           self.cb_desk_sys))
+        lay.addWidget(card2)
+        lay.addStretch(1)
+
+    def open_page(self, name):
+        for i, (_, n) in enumerate(NAV):
+            if n == name:
+                self.stack.setCurrentIndex(i)
+                self.nav_group.button(i).setChecked(True)
+                return
+
+    # ----- arama -----
+    @staticmethod
+    def fold(t):
+        """Türkçe büyük/küçük harf ve şapka farkını yok say."""
+        t = t.replace("İ", "i").replace("I", "ı").lower()
+        return t.translate(str.maketrans("âîû", "aiu"))
+
+    def page_texts(self, i):
+        """Sayfadaki görünür yazılar: (widget, katlanmış metin)."""
+        cache = getattr(self, "_search_cache", None)
+        if cache is None:
+            cache = self._search_cache = {}
+        if i not in cache:
+            from PyQt6.QtWidgets import QAbstractButton
+            out = []
+            page = self.stack.widget(i)
+            for w in page.findChildren(QLabel) + page.findChildren(QAbstractButton):
+                t = w.text() if hasattr(w, "text") else ""
+                if t:
+                    out.append((w, self.fold(t)))
+            out.append((None, self.fold(NAV[i][1])))
+            cache[i] = out
+        return cache[i]
+
+    def on_search(self, text):
+        q = self.fold(text.strip())
+        first = None
+        for i in range(len(NAV)):
+            btn = self.nav_group.button(i)
+            if not q:
+                btn.show()
+                continue
+            hits = [w for w, t in self.page_texts(i) if q in t]
+            btn.setVisible(bool(hits))
+            if hits and first is None:
+                first = (i, next((w for w in hits if w is not None), None))
+        self.no_result.setVisible(bool(q) and first is None)
+        if first is None:
+            return
+        i, w = first
+        cur = self.stack.currentIndex()
+        cur_hits = [x for x, t in self.page_texts(cur) if q in t] if not self.nav_group.button(cur).isHidden() else []
+        if cur_hits:                                   # açık sayfada da varsa orada kal
+            i, w = cur, next((x for x in cur_hits if x is not None), None)
+        self.stack.setCurrentIndex(i)
+        self.nav_group.button(i).setChecked(True)
+        if w is not None:
+            self.stack.widget(i).ensureWidgetVisible(w, 40, 80)
+
     def section(self, lay, text):
         lb = QLabel(text.upper())
         lb.setObjectName("section")
@@ -740,6 +836,11 @@ class Ayarlar(QWidget):
             "glass_tint": self.sl_dark.value() / 100.0,
             "accent": self.cb_accent.isChecked(),
             "shape": "notch" if self.sh_notch.isChecked() else "capsule",
+            "corner_radius": self.sl_rad.value(),
+            "desk_on": self.cb_desk.isChecked(),
+            "desk_weather": self.cb_desk_wx.isChecked(),
+            "desk_system": self.cb_desk_sys.isChecked(),
+            "desk_scale": self.sl_desk.value() / 100.0,
             "accent_strength": self.sl_acc.value() / 100.0,
             "auto_location": auto,
             "weather_minutes": self.sp_weather.value(),
@@ -1093,6 +1194,16 @@ class Ayarlar(QWidget):
         self.sh_notch.toggled.connect(self.render_preview)
         card.add(make_row("Ada şekli", "Kapsül ekranın üstünde yüzer, çentik üst kenara yapışır.",
                           hbox(self.sh_capsule, self.sh_notch, spacing=10)))
+        self.sl_rad = QSlider(Qt.Orientation.Horizontal)
+        self.sl_rad.setRange(8, 40)
+        self.sl_rad.setValue(int(self.prefs.get("corner_radius", 26)))
+        self.lb_rad = QLabel(f"{self.sl_rad.value()} px")
+        self.lb_rad.setObjectName("value")
+        self.sl_rad.valueChanged.connect(lambda v: self.lb_rad.setText(f"{v} px"))
+        self.sl_rad.valueChanged.connect(self.render_preview)
+        self.sl_rad.valueChanged.connect(self.changed)
+        card.add(make_row("Köşe yuvarlaklığı", "Az: daha keskin köşeler. Çok: daha yumuşak, hap gibi bir ada.",
+                          self.slider_box(self.sl_rad, self.lb_rad)))
         lay.addWidget(card)
 
         self.section(lay, "Albüm rengi")
@@ -1161,8 +1272,8 @@ class Ayarlar(QWidget):
         iw, ih = 300, 96
         r = QRectF((pw - iw) / 2, 0 if notch else 12, iw, ih)
         isl = QPainterPath()
+        rad = min(ih / 2, self.sl_rad.value() * 0.9)      # önizleme adası gerçeğinden biraz küçük
         if notch:
-            rad = 24
             isl.moveTo(r.left(), r.top())
             isl.lineTo(r.right(), r.top())
             isl.lineTo(r.right(), r.bottom() - rad)
@@ -1171,7 +1282,7 @@ class Ayarlar(QWidget):
             isl.arcTo(QRectF(r.left(), r.bottom() - 2 * rad, 2 * rad, 2 * rad), 270, -90)
             isl.closeSubpath()
         else:
-            isl.addRoundedRect(r, 24, 24)
+            isl.addRoundedRect(r, rad, rad)
         p.save()
         p.setClipPath(isl, Qt.ClipOperation.IntersectClip)
         if self.cb_blur.isChecked():
@@ -1494,4 +1605,6 @@ if __name__ == "__main__":
     app.setFont(QFont(T.ui_family(), 10))
     win = Ayarlar()
     win.show()
+    if "--sayfa" in sys.argv[1:-1]:
+        win.open_page(sys.argv[sys.argv.index("--sayfa") + 1])
     sys.exit(app.exec())

@@ -1,4 +1,4 @@
-# Dinamik Ada v0.4 beta
+# Dinamik Ada v1.0
 """Dinamik Ada ortak teması: buzlu cam renkleri, çizilmiş ikonlar ve Windows bulanıklık yardımcıları.
 
 Ada (island_qt.py), ayarlar (ada_ayarlari.py) ve görev çubuğu (gorev_cubugu.py) aynı görsel dili
@@ -122,6 +122,70 @@ def draw_icon(p, name, cx, cy, s=16.0, color=INK, width=1.6):
         p.drawPath(sp)
         p.drawArc(QRectF(-2, -3.5, 7, 7), -55 * 16, 110 * 16)
         p.drawArc(QRectF(-2, -7, 14, 14), -55 * 16, 110 * 16)
+    elif name == "quick":                        # iki anahtar (hızlı ayarlar)
+        p.drawRoundedRect(QRectF(-7.5, -6.5, 15, 5.5), 2.75, 2.75)
+        p.drawRoundedRect(QRectF(-7.5, 1, 15, 5.5), 2.75, 2.75)
+        p.drawEllipse(QPointF(3.5, -3.75), 1.4, 1.4)
+        p.drawEllipse(QPointF(-3.5, 3.75), 1.4, 1.4)
+    elif name == "sun":                          # parlaklık
+        import math
+        p.drawEllipse(QPointF(0, 0), 3.2, 3.2)
+        for i in range(8):
+            a_ = i * math.pi / 4
+            p.drawLine(QPointF(5.4 * math.cos(a_), 5.4 * math.sin(a_)), QPointF(7.4 * math.cos(a_), 7.4 * math.sin(a_)))
+    elif name == "wifi":
+        for r_ in (3.5, 7.0, 10.5):
+            p.drawArc(QRectF(-r_, 4 - r_, 2 * r_, 2 * r_), 50 * 16, 80 * 16)
+        p.drawPoint(QPointF(0, 4))
+    elif name == "bt":                           # bluetooth
+        p.drawPath(P((-4.5, -3.5), (4.5, 4), (0, 7.5), (0, -7.5), (4.5, -4), (-4.5, 3.5)))
+    elif name == "bolt":                         # güç modu
+        bp = P((1.5, -7.5), (-4.5, 1), (0, 1), (-1.5, 7.5), (4.5, -1), (0, -1))
+        bp.closeSubpath()
+        p.drawPath(bp)
+    elif name == "snip":                         # ekran alıntısı
+        p.drawPath(P((-7, -3), (-7, -7), (-3, -7)))
+        p.drawPath(P((3, -7), (7, -7), (7, -3)))
+        p.drawPath(P((7, 3), (7, 7), (3, 7)))
+        p.drawPath(P((-3, 7), (-7, 7), (-7, 3)))
+        p.drawEllipse(QPointF(0, 0), 2.2, 2.2)
+    elif name == "lock":
+        p.drawRoundedRect(QRectF(-6, -1, 12, 8.5), 2, 2)
+        p.drawArc(QRectF(-4, -8, 8, 9), 0, 180 * 16)
+        p.drawLine(QPointF(-4, -3.5), QPointF(-4, -1))
+        p.drawLine(QPointF(4, -3.5), QPointF(4, -1))
+    elif name == "grid":                         # Windows hızlı ayarları
+        for dx in (-6.5, 1.5):
+            for dy in (-6.5, 1.5):
+                p.drawRoundedRect(QRectF(dx, dy, 5, 5), 2.5, 2.5)
+    elif name == "notif":                        # zil
+        bp = P((-6, 3.5), (-5, 2), (-5, -2), (-3.5, -5.5), (0, -7), (3.5, -5.5), (5, -2), (5, 2), (6, 3.5))
+        bp.closeSubpath()
+        p.drawPath(bp)
+        p.drawArc(QRectF(-2, 4, 4, 3.5), 180 * 16, 180 * 16)
+    elif name == "back":                         # geri oku
+        p.drawPath(P((3, -7), (-4, 0), (3, 7)))
+    elif name == "chev":                         # sağ ok (alt menü)
+        p.drawPath(P((-2.5, -5), (2.5, 0), (-2.5, 5)))
+    elif name == "headset":
+        p.drawArc(QRectF(-6.5, -7, 13, 13), 0, 180 * 16)
+        p.drawRoundedRect(QRectF(-7.5, -0.5, 4, 7), 1.6, 1.6)
+        p.drawRoundedRect(QRectF(3.5, -0.5, 4, 7), 1.6, 1.6)
+    elif name == "mouse":
+        p.drawRoundedRect(QRectF(-4.5, -7, 9, 14), 4.5, 4.5)
+        p.drawLine(QPointF(0, -7), QPointF(0, -2.5))
+    elif name == "phone":
+        p.drawRoundedRect(QRectF(-4.5, -7.5, 9, 15), 2.2, 2.2)
+        p.drawLine(QPointF(-1.5, 5), QPointF(1.5, 5))
+    elif name == "device":                       # genel cihaz
+        p.drawRoundedRect(QRectF(-7, -5, 14, 10), 2, 2)
+        p.drawLine(QPointF(-3, 7.5), QPointF(3, 7.5))
+    elif name == "plus":
+        p.drawLine(QPointF(-6, 0), QPointF(6, 0))
+        p.drawLine(QPointF(0, -6), QPointF(0, 6))
+    elif name == "lock_s":                       # küçük kilit (şifreli ağ)
+        p.drawRoundedRect(QRectF(-4.5, -0.5, 9, 6.5), 1.5, 1.5)
+        p.drawArc(QRectF(-3, -5.5, 6, 7), 0, 180 * 16)
     elif name == "gear":                         # dişli
         p.drawEllipse(QPointF(0, 0), 2.6, 2.6)
         path = QPainterPath()
@@ -165,6 +229,11 @@ def draw_icon(p, name, cx, cy, s=16.0, color=INK, width=1.6):
         for y in (-5, 0, 5):
             p.drawLine(QPointF(-3, y), QPointF(7, y))
             p.drawPoint(QPointF(-6.5, y))
+    elif name == "desk":                         # ekran + saat
+        p.drawRoundedRect(QRectF(-8, -6.5, 16, 11), 2, 2)
+        p.drawLine(QPointF(-3, 7.5), QPointF(3, 7.5))
+        p.drawLine(QPointF(0, -3.5), QPointF(0, -1))
+        p.drawLine(QPointF(0, -1), QPointF(2.2, 0.6))
     elif name == "taskbar":                      # alt çubuk
         p.drawRoundedRect(QRectF(-7.5, -6.5, 15, 13), 2.5, 2.5)
         p.drawLine(QPointF(-7.5, 2.5), QPointF(7.5, 2.5))
@@ -636,3 +705,51 @@ def shell_icon(path, px=48):
         return QPixmap.fromImage(img)
     except Exception:
         return None
+
+
+# --- güvenli JSON okuma -------------------------------------------------------------------
+# Ayar dosyasını aynı anda birkaç süreç (ada, ayarlar) okuyup yazıyor. Windows'ta dosya yerine
+# konurken bir an okunamayabilir; o an "boş" sanıp üstüne yazmak kullanıcının ayarlarını siler.
+# Bu yüzden: BOM'lu dosyayı da oku, birkaç kez dene; okunamadıysa yazan taraf hiç yazmasın.
+def read_json(path, tries=8):
+    """(tamam_mı, veri). Dosya yoksa (True, None). Okunamadıysa (False, None)."""
+    import json, time
+    for i in range(tries):
+        try:
+            with open(path, encoding="utf-8-sig") as f:
+                return True, json.load(f)
+        except FileNotFoundError:
+            return True, None
+        except (OSError, ValueError):
+            time.sleep(0.03 * (i + 1))
+    return False, None
+
+
+def load_json(path, default):
+    ok, d = read_json(path)
+    return default if (not ok or d is None) else d
+
+
+def update_json(path, **kw):
+    """Yalnızca verilen anahtarları değiştir (None: sil). Dosya okunamıyorsa dokunma."""
+    import json
+    ok, d = read_json(path)
+    if not ok:
+        print("Ayar dosyası okunamadı; üzerine yazılmadı:", path)
+        return False
+    if not isinstance(d, dict):
+        d = {}
+    for k, v in kw.items():
+        if v is None:
+            d.pop(k, None)
+        else:
+            d[k] = v
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+        _os.replace(tmp, path)
+        return True
+    except Exception as e:
+        print("Ayar yazılamadı:", e)
+        return False
