@@ -1,4 +1,4 @@
-# Dinamik Ada v1.1
+# Dinamik Ada v2.1
 # Python
 __pycache__/
 *.py[cod]
@@ -44,6 +44,11 @@ simge_onbellek/
 # Rust görev çubuğunun derleme çıktısı
 gorev_rs/target/
 
-# Derleme çıktıları (exe GitHub Releases'e zip olarak konur)
+# Derleme çıktıları (exe GitHub Releases'te)
+cikti/
+gorev_rs/araclar/dlltool.exe
+gorev_rs/araclar/*.pdb
+# Yerel derleme ayarı (bilgisayara özel yollar; derle.py bunları kendisi verir)
+gorev_rs/.cargo/
 build_tmp/
 uygulama/

@@ -49,3 +49,8 @@ pub fn long_date() -> String {
     let t = unsafe { GetLocalTime() };
     format!("{} {} {}, {}", t.wDay, AY[(t.wMonth as usize).clamp(1, 12) - 1], t.wYear, GUN[t.wDayOfWeek as usize % 7])
 }
+
+/// Yerel saat (0-23).
+pub fn local_hour() -> u16 {
+    unsafe { GetLocalTime() }.wHour
+}

@@ -1,0 +1,1297 @@
+// Dinamik Ada ayarları (Slint). Python: ada_ayarlari.py. Mantık src/ayarlar.rs'de.
+import { LineEdit, TextEdit, ScrollView, Slider } from "std-widgets.slint";
+
+global Renk {
+    out property <color> zemin: #141922;
+    out property <color> buz: #8fd3ff;
+    out property <color> derin: #3fa9f5;
+    out property <color> soluk: #ffffffa0;
+    out property <color> kart: #ffffff0e;
+    out property <color> kenar: #ffffff16;
+    out property <color> iyi: #6fe3a8;
+}
+
+export struct NotSatir { etiket: string }
+export struct SekmeSatir { anahtar: string, ad: string, acik: bool }
+export struct LogoSecim { resim: image, ad: string }
+export struct SabitSatir { simge: image, ad: string, yol: string }
+
+/// Klavye odak halkası: yalnızca Tab ile gelinince görünür (fareyle tıklayınca değil)
+component Halka inherits Rectangle {
+    in property <bool> aktif;
+    in property <length> r;
+    border-radius: r;
+    border-width: 2px;
+    border-color: aktif ? Renk.buz : transparent;
+}
+
+component Anahtar inherits Rectangle {
+    in-out property <bool> acik;
+    in property <bool> etkin: true;
+    callback degisti();
+    width: 46px;
+    height: 26px;
+    border-radius: 13px;
+    background: !etkin ? #ffffff1a : acik ? Renk.derin : #ffffff2e;
+    animate background { duration: 140ms; }
+    Rectangle {
+        width: 20px;
+        height: 20px;
+        y: 3px;
+        x: acik ? parent.width - 23px : 3px;
+        animate x { duration: 140ms; easing: ease-out; }
+        border-radius: 10px;
+        background: etkin ? white : #ffffffaa;
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        enabled: etkin;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { acik = !acik; degisti(); return accept; }
+            return reject;
+        }
+    }
+    Halka { aktif: fs.has-focus; r: 16px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if (etkin) {
+                acik = !acik;
+                degisti();
+            }
+        }
+    }
+}
+
+component Dugme inherits Rectangle {
+    in property <string> yazi;
+    in property <string> tur: "";   // "", "ana", "tehlike"
+    in property <bool> etkin: true;
+    callback tiklandi();
+    height: 34px;
+    min-width: t.preferred-width + 32px;
+    border-radius: 8px;
+    border-width: tur == "ana" ? 0 : 1px;
+    border-color: !etkin ? #ffffff0e : tur == "tehlike" && ta.has-hover ? #ff787846 : #ffffff1a;
+    background: tur == "ana"
+        ? (!etkin ? #8fd3ff28 : ta.pressed ? #7cc4f0 : ta.has-hover ? #a9ddff : Renk.buz)
+        : (!etkin ? #ffffff08 : ta.pressed ? #ffffff10 : tur == "tehlike" && ta.has-hover ? #ff6e6e28 : ta.has-hover ? #ffffff22 : #ffffff16);
+    t := Text {
+        text: yazi;
+        font-weight: 600;
+        font-size: 13px;
+        color: !etkin ? #ffffff50 : tur == "ana" ? #0b1a26 : tur == "tehlike" ? #ff9a9a : white;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        enabled: etkin;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { tiklandi(); return accept; }
+            return reject;
+        }
+    }
+    Halka { aktif: fs.has-focus; r: 11px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+    ta := TouchArea {
+        mouse-cursor: etkin ? pointer : default;
+        clicked => {
+            if (etkin) { tiklandi(); }
+        }
+    }
+}
+
+component AdimDugmesi inherits Rectangle {
+    in property <string> isaret;
+    callback basildi();
+    callback birakildi();
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: #ffffff1a;
+    background: a.pressed ? #ffffff10 : a.has-hover ? #ffffff22 : #ffffff16;
+    Text { text: isaret; font-size: 17px; color: white; }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { basildi(); birakildi(); return accept; }
+            return reject;
+        }
+    }
+    Halka { aktif: fs.has-focus; r: 11px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+    a := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                basildi();
+            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                birakildi();
+            }
+        }
+    }
+}
+
+/// [ − ]  25 dk  [ + ]  (basılı tutunca hızlanır)
+component Sayici inherits HorizontalLayout {
+    in-out property <int> deger;
+    in property <int> en-az: 1;
+    in property <int> en-cok: 100;
+    in property <string> ek;
+    callback degisti();
+    spacing: 6px;
+    property <int> yon;
+    function adim(d: int) {
+        let v = max(en-az, min(en-cok, deger + d));
+        if (v != deger) {
+            deger = v;
+            degisti();
+        }
+    }
+    function bas(d: int) {
+        yon = d;
+        adim(d);
+        tekrar.interval = 350ms;
+        tekrar.running = true;
+    }
+    tekrar := Timer {
+        interval: 350ms;
+        running: false;
+        triggered => {
+            self.interval = 70ms;
+            adim(yon);
+        }
+    }
+    AdimDugmesi { isaret: "−"; basildi => { bas(-1); } birakildi => { tekrar.running = false; } }
+    Rectangle {
+        width: 76px;
+        height: 36px;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: #ffffff16;
+        background: #00000028;
+        Text { text: deger + ek; font-weight: 600; color: white; }
+    }
+    AdimDugmesi { isaret: "+"; basildi => { bas(1); } birakildi => { tekrar.running = false; } }
+}
+
+/// Kaydırıcı + sağında değer etiketi
+component Kaydirici inherits HorizontalLayout {
+    in-out property <int> deger;
+    in property <int> en-az;
+    in property <int> en-cok;
+    in property <string> etiket;
+    callback degisti();
+    spacing: 12px;
+    alignment: end;
+    Slider {
+        width: 220px;
+        minimum: en-az;
+        maximum: en-cok;
+        value: deger;
+        changed(v) => {
+            if (round(v) != deger) {
+                deger = round(v);
+                degisti();
+            }
+        }
+    }
+    Text {
+        width: 46px;
+        text: etiket;
+        font-weight: 600;
+        color: white;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+component Satir inherits Rectangle {
+    in property <string> baslik;
+    in property <string> aciklama;
+    in property <color> aciklama-renk: Renk.soluk;
+    min-height: 64px;
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 18px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text { text: baslik; font-size: 13.5px; font-weight: 600; color: white; }
+            if aciklama != "": Text {
+                text: aciklama;
+                wrap: word-wrap;
+                font-size: 12px;
+                color: aciklama-renk;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                @children
+            }
+        }
+    }
+}
+
+component Kart inherits Rectangle {
+    background: Renk.kart;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Renk.kenar;
+    VerticalLayout {
+        @children
+    }
+}
+
+component Cizgi inherits Rectangle {
+    height: 1px;
+    background: #ffffff12;
+}
+
+component Bolum inherits Text {
+    font-size: 12px;
+    font-weight: 600;
+    color: #ffffff96;
+}
+
+component Ipucu inherits Text {
+    font-size: 12px;
+    color: Renk.soluk;
+    wrap: word-wrap;
+}
+
+component Durum inherits Text {
+    in property <bool> calisiyor;
+    text: calisiyor ? "●  Çalışıyor" : "●  Çalışmıyor";
+    font-size: 12px;
+    color: calisiyor ? Renk.iyi : #ffffff73;
+}
+
+/// Kaydırılabilir sayfa: başlık, alt başlık, içerik (en çok 820 px genişlik)
+component Sayfa inherits ScrollView {
+    in property <string> baslik;
+    in property <string> alt;
+    content-width: self.visible-width;
+    content-height: max(self.visible-height, ic.preferred-height);
+    ic := VerticalLayout {
+        width: min(parent.visible-width, 820px);
+        padding-left: 36px;
+        padding-right: 36px;
+        padding-top: 30px;
+        padding-bottom: 30px;
+        spacing: 14px;
+        alignment: start;
+        Text { text: baslik; font-size: 26px; font-weight: 600; color: white; }
+        if alt != "": Ipucu { text: alt; }
+        Rectangle { height: 4px; }
+        @children
+    }
+}
+
+/// Kapsül / çentik seçimi
+component SekilKarti inherits Rectangle {
+    in property <bool> centik;
+    in property <bool> secili;
+    in property <string> ad;
+    callback secildi();
+    width: 150px;
+    height: 94px;
+    border-radius: 12px;
+    border-width: secili ? 2px : 1px;
+    border-color: secili ? Renk.buz : #ffffff22;
+    background: #00000028;
+    Rectangle {
+        x: 14px;
+        y: 12px;
+        width: parent.width - 28px;
+        height: 44px;
+        border-radius: 6px;
+        background: @linear-gradient(180deg, #4f86b8 0%, #2b4a6b 100%);
+        clip: true;
+        Rectangle {
+            width: 58px;
+            height: 15px;
+            y: centik ? 0 : 7px;
+            border-radius: centik ? 0 : 7.5px;
+            border-bottom-left-radius: 7.5px;
+            border-bottom-right-radius: 7.5px;
+            border-width: 1px;
+            border-color: #ffffff5a;
+            background: #0e141e96;
+        }
+    }
+    Text {
+        y: parent.height - 30px;
+        height: 24px;
+        width: parent.width;
+        text: ad;
+        horizontal-alignment: center;
+        color: secili ? white : #ffffff96;
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { secildi(); return accept; }
+            return reject;
+        }
+    }
+    Halka { aktif: fs.has-focus; r: 15px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+    TouchArea { mouse-cursor: pointer; clicked => { secildi(); } }
+}
+
+/// Başlat simgesi seçimi: küçük görev çubuğu camı üstünde logo
+component LogoKarti inherits Rectangle {
+    in property <image> resim;
+    in property <string> ad;
+    in property <bool> secili;
+    callback secildi();
+    width: 112px;
+    height: 100px;
+    border-radius: 12px;
+    border-width: secili ? 2px : 1px;
+    border-color: secili ? Renk.buz : ta.has-hover ? #ffffff3c : #ffffff22;
+    background: ta.has-hover && !secili ? #ffffff0a : #00000028;
+    Rectangle {
+        x: 16px;
+        y: 12px;
+        width: parent.width - 32px;
+        height: 50px;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: #ffffff1a;
+        background: #0e131ce6;
+        Image { source: resim; width: 40px; height: 40px; }
+    }
+    Text {
+        y: parent.height - 32px;
+        height: 24px;
+        width: parent.width;
+        text: ad;
+        horizontal-alignment: center;
+        font-size: 12px;
+        color: secili ? white : #ffffff96;
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { secildi(); return accept; }
+            return reject;
+        }
+    }
+    Halka { aktif: fs.has-focus; r: 15px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { secildi(); } }
+}
+
+/// Seçilebilir liste satırı
+component ListeSatiri inherits Rectangle {
+    in property <bool> secili;
+    in property <string> yazi;
+    in property <image> simge;
+    in property <bool> simgeli;
+    callback tiklandi();
+    height: 38px;
+    border-radius: 6px;
+    background: secili ? #8fd3ff2e : ta.has-hover ? #ffffff10 : transparent;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        if simgeli: Image { source: simge; width: 24px; height: 24px; y: 7px; }
+        Text {
+            text: yazi;
+            vertical-alignment: center;
+            overflow: elide;
+            color: secili ? white : #ffffffdc;
+        }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { tiklandi(); return accept; }
+            return reject;
+        }
+    }
+    Halka { aktif: fs.has-focus; r: 9px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+    ta := TouchArea { clicked => { tiklandi(); } }
+}
+
+component KenarDugmesi inherits Rectangle {
+    in property <string> ad;
+    in property <bool> secili;
+    callback tiklandi();
+    height: 38px;
+    border-radius: 8px;
+    background: secili ? #ffffff1a : ta.has-hover ? #ffffff10 : transparent;
+    Text {
+        x: 12px;
+        text: ad;
+        vertical-alignment: center;
+        height: parent.height;
+        color: secili || ta.has-hover ? white : #ffffffaa;
+        font-weight: secili ? 600 : 500;
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { tiklandi(); return accept; }
+            return reject;
+        }
+    }
+    Halka { aktif: fs.has-focus; r: 11px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { tiklandi(); } }
+}
+
+export component Ayarlar inherits Window {
+    title: "Dinamik Ada Ayarları";
+    icon: @image-url("../../DinamikAda.png");
+    preferred-width: 980px;
+    preferred-height: 680px;
+    min-width: 840px;
+    min-height: 580px;
+    background: Renk.zemin;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+
+    in-out property <int> sayfa: 0;
+    in property <[string]> sayfalar: ["Genel", "Pomodoro", "Notlar", "Görünüm", "Hava durumu", "Sekmeler", "Görev çubuğu", "Masaüstü"];
+    in property <[bool]> gorunen: [true, true, true, true, true, true, true, true];
+    in property <bool> sonuc-yok;
+    in property <string> durum: "Değişiklikler otomatik kaydedilir. Ada açıksa 1-2 saniyede uygulanır.";
+    in property <bool> ada-calisiyor;
+    in property <bool> cubuk-calisiyor;
+    callback ara(string);
+    callback degisti();
+
+    // Genel
+    in-out property <bool> autohide;
+    in-out property <int> notif-seconds: 20;
+    in-out property <bool> autostart;
+    callback konum-sifirla();
+    callback ada-baslat();
+    callback ada-yeniden();
+    callback ada-kapat();
+    // Pomodoro
+    in-out property <int> pomo-focus: 25;
+    in-out property <int> pomo-break: 5;
+    in-out property <bool> pomo-sound;
+    callback melodi();
+    // Notlar
+    in property <[NotSatir]> notlar;
+    in-out property <int> not-secili: -1;
+    in-out property <string> not-metni;
+    in-out property <bool> not-bitti;
+    in property <string> not-bilgi;
+    callback not-sec(int);
+    callback not-yazildi(string);
+    callback not-isaret();
+    callback not-yeni();
+    callback not-sil();
+    in property <bool> geri-al-var;
+    callback geri-al();
+    // Görünüm
+    in-out property <int> tint: 50;
+    in-out property <bool> centik;
+    in-out property <int> radius: 26;
+    in-out property <bool> greet;
+    in-out property <bool> accent;
+    in-out property <int> accent-strength: 85;
+    in property <image> duvar;
+    // Hava
+    in-out property <bool> otomatik-konum: true;
+    in-out property <string> il;
+    in-out property <string> ilce;
+    in-out property <int> hava-dk: 15;
+    // Sekmeler
+    in property <[SekmeSatir]> sekmeler;
+    callback sekme-ac(int);
+    callback sekme-tasi(int, int);
+    // Görev çubuğu
+    in-out property <bool> hide-native;
+    in-out property <bool> tb-autohide;
+    in property <[LogoSecim]> logolar;
+    in-out property <int> logo: 0;
+    in property <[SabitSatir]> sabitler;
+    in-out property <int> sabit-secili: -1;
+    callback cubuk-baslat();
+    callback cubuk-kapat();
+    callback sabit-ekle();
+    callback sabit-al();
+    callback sabit-kaldir();
+    callback sabit-tasi(int);
+    // Masaüstü
+    in-out property <bool> desk-on;
+    in-out property <int> desk-scale: 100;
+    in-out property <bool> desk-weather;
+    in-out property <bool> desk-system;
+    callback saat-sifirla();
+
+    HorizontalLayout {
+        // ---- kenar çubuğu ----
+        Rectangle {
+            width: 224px;
+            background: #00000026;
+            Rectangle { x: parent.width - 1px; width: 1px; background: #ffffff10; }
+            VerticalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 24px;
+                padding-bottom: 16px;
+                spacing: 4px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    spacing: 10px;
+                    // küçük cam ada: marka işareti
+                    Rectangle {
+                        width: 34px;
+                        height: 20px;
+                        Rectangle {
+                            y: 3px;
+                            x: 1px;
+                            width: 32px;
+                            height: 14px;
+                            border-radius: 7px;
+                            background: #0e141ec8;
+                            border-width: 1px;
+                            border-color: #ffffff6e;
+                            Rectangle { x: 5px; width: 6px; height: 6px; border-radius: 3px; background: Renk.buz; }
+                            Rectangle { x: 14px; width: 13px; height: 3px; border-radius: 1.5px; background: #ffffffc8; }
+                        }
+                    }
+                    VerticalLayout {
+                        Text { text: "Dinamik Ada"; font-size: 16px; font-weight: 600; color: white; }
+                        Text { text: "Ayarlar"; font-size: 12px; color: Renk.soluk; }
+                    }
+                }
+                Rectangle { height: 18px; }
+                LineEdit {
+                    placeholder-text: "Ayarlarda ara";
+                    edited(t) => { ara(t); }
+                }
+                Rectangle { height: 10px; }
+                for ad[i] in sayfalar: KenarDugmesi {
+                    visible: gorunen[i];
+                    height: gorunen[i] ? 38px : 0;
+                    ad: ad;
+                    secili: sayfa == i;
+                    tiklandi => { sayfa = i; }
+                }
+                if sonuc-yok: Text { text: "   Sonuç yok"; font-size: 12px; color: Renk.soluk; }
+                Rectangle { vertical-stretch: 1; }
+                Rectangle {
+                    height: 34px;
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: #ffffff16;
+                    background: #ffffff0e;
+                    Durum { x: 12px; calisiyor: ada-calisiyor; }
+                }
+            }
+        }
+
+        // ---- sayfalar ----
+        VerticalLayout {
+            horizontal-stretch: 1;
+            Rectangle {
+                vertical-stretch: 1;
+                if sayfa == 0: Sayfa {
+                    baslik: "Genel";
+                    alt: "Adanın davranışı ve çalışma durumu.";
+                    Bolum { text: "DAVRANIŞ"; }
+                    Kart {
+                        Satir {
+                            baslik: "Tam ekranda gizle";
+                            aciklama: "Oyun ya da tam ekran videoda ada kendiliğinden gizlenir.";
+                            Anahtar { acik <=> autohide; degisti => { degisti(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Bildirim süresi";
+                            aciklama: "Bildirim adada ne kadar kalsın.";
+                            Sayici { deger <=> notif-seconds; en-az: 3; en-cok: 120; ek: " sn"; degisti => { degisti(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Ada konumu";
+                            aciklama: "Adayı sürükleyerek taşıyabilirsin. Konum otomatik hatırlanır.";
+                            Dugme { yazi: "Üst ortaya al"; tiklandi => { konum-sifirla(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Windows açılınca başlat";
+                            aciklama: "Bilgisayar açıldığında ada ve görev çubuğu kendiliğinden gelir.";
+                            Anahtar { acik <=> autostart; degisti => { degisti(); } }
+                        }
+                    }
+                    Bolum { text: "ADA UYGULAMASI"; }
+                    Kart {
+                        Satir {
+                            baslik: "Ada";
+                            aciklama: ada-calisiyor ? "●  Çalışıyor" : "●  Çalışmıyor";
+                            aciklama-renk: ada-calisiyor ? Renk.iyi : #ffffff73;
+                            Dugme { yazi: "Başlat"; tur: "ana"; etkin: !ada-calisiyor; tiklandi => { ada-baslat(); } }
+                            Dugme { yazi: "Yeniden başlat"; etkin: ada-calisiyor; tiklandi => { ada-yeniden(); } }
+                            Dugme { yazi: "Kapat"; tur: "tehlike"; etkin: ada-calisiyor; tiklandi => { ada-kapat(); } }
+                        }
+                    }
+                }
+                if sayfa == 1: Sayfa {
+                    baslik: "Pomodoro";
+                    alt: "Odak ve mola süreleri ile bitiş melodisi.";
+                    Kart {
+                        Satir {
+                            baslik: "Odak süresi";
+                            aciklama: "Bir çalışma turunun uzunluğu.";
+                            Sayici { deger <=> pomo-focus; en-az: 1; en-cok: 180; ek: " dk"; degisti => { degisti(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Mola süresi";
+                            aciklama: "Turlar arasındaki dinlenme.";
+                            Sayici { deger <=> pomo-break; en-az: 1; en-cok: 60; ek: " dk"; degisti => { degisti(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Bitiş melodisi";
+                            aciklama: "Süre dolunca kısa bir melodi çalar.";
+                            Anahtar { acik <=> pomo-sound; degisti => { degisti(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Melodi testi";
+                            aciklama: "Sesin çalıştığından emin ol.";
+                            Dugme { yazi: "Melodiyi dene"; tiklandi => { melodi(); } }
+                        }
+                    }
+                    Ipucu { text: "Çalışan sayaç etkilenmez; yeni süre sıfırlayınca ya da bir sonraki turda geçerli olur."; }
+                }
+                if sayfa == 2: Sayfa {
+                    baslik: "Notlar";
+                    alt: "Adadaki Pomodoro sayfasında görünen hızlı notlar.";
+                    HorizontalLayout {
+                        spacing: 14px;
+                        VerticalLayout {
+                            width: 240px;
+                            spacing: 10px;
+                            Dugme { yazi: "+  Yeni not"; tur: "ana"; tiklandi => { not-yeni(); } }
+                            Rectangle {
+                                height: 380px;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: #ffffff18;
+                                background: #0000002e;
+                                ScrollView {
+                                    content-height: nl.preferred-height;
+                                    nl := VerticalLayout {
+                                        padding: 6px;
+                                        width: parent.visible-width;
+                                        for n[i] in notlar: ListeSatiri {
+                                            yazi: n.etiket;
+                                            secili: i == not-secili;
+                                            tiklandi => { not-sec(i); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Kart {
+                            horizontal-stretch: 1;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+                                TextEdit {
+                                    min-height: 290px;
+                                    vertical-stretch: 1;
+                                    enabled: not-secili >= 0;
+                                    text <=> not-metni;
+                                    placeholder-text: "Bir not seç ya da yeni not ekle…";
+                                    wrap: word-wrap;
+                                    edited(t) => { not-yazildi(t); }
+                                }
+                                Ipucu { text: not-bilgi; }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Anahtar { acik <=> not-bitti; etkin: not-secili >= 0; degisti => { not-isaret(); } }
+                                    Text { text: "Tamamlandı"; vertical-alignment: center; color: white; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Dugme { yazi: "Notu sil"; tur: "tehlike"; etkin: not-secili >= 0; tiklandi => { not-sil(); } }
+                                }
+                            }
+                        }
+                    }
+                }
+                if sayfa == 3: Sayfa {
+                    baslik: "Görünüm";
+                    alt: "Adanın camı, şekli ve albüm kapağı renkleri.";
+                    // önizleme: örnek masaüstü üstünde cam ada
+                    Kart {
+                        VerticalLayout {
+                            padding-top: 18px;
+                            padding-bottom: 14px;
+                            spacing: 8px;
+                            alignment: center;
+                            HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 480px;
+                                    height: 140px;
+                                    border-radius: 10px;
+                                    clip: true;
+                                    background: @linear-gradient(135deg, #4f86b8 0%, #1f3550 100%);
+                                    Image { source: duvar; width: parent.width; height: parent.height; image-fit: cover; }
+                                    isl := Rectangle {
+                                        property <length> r: min(48px, radius * 0.9px);
+                                        width: 300px;
+                                        height: 96px;
+                                        y: centik ? 0 : 12px;
+                                        border-radius: centik ? 0 : r;
+                                        border-bottom-left-radius: r;
+                                        border-bottom-right-radius: r;
+                                        background: rgba(14, 20, 30, tint / 100);
+                                        clip: true;
+                                        Rectangle {
+                                            background: accent
+                                                ? @linear-gradient(90deg, rgba(217, 112, 143, min(1, accent-strength / 100 * 0.62)) 0%, rgba(217, 112, 143, min(1, accent-strength / 100 * 0.12)) 100%)
+                                                : transparent;
+                                        }
+                                        Rectangle {
+                                            background: @linear-gradient(180deg, #ffffff14 0%, #ffffff00 50%);
+                                        }
+                                        Rectangle {
+                                            x: 16px;
+                                            y: 14px;
+                                            width: 46px;
+                                            height: 46px;
+                                            border-radius: 9px;
+                                            background: @linear-gradient(135deg, #f0a3bd 0%, #7b4f8a 100%);
+                                        }
+                                        Text { x: 74px; y: 18px; text: "Gece Yarısı Treni"; font-size: 14px; font-weight: 600; color: white; }
+                                        Text { x: 74px; y: 38px; text: "Kalben"; font-size: 12px; color: accent ? #f2a7bd : Renk.buz; }
+                                        Rectangle {
+                                            x: 16px;
+                                            y: parent.height - 19px;
+                                            width: (parent.width - 32px) * 0.62;
+                                            height: 2px;
+                                            border-radius: 1px;
+                                            background: accent ? #f2a7bd : Renk.buz;
+                                        }
+                                        Rectangle {
+                                            x: 16px + (parent.width - 32px) * 0.62 + 4px;
+                                            y: parent.height - 19px;
+                                            width: (parent.width - 32px) * 0.38 - 4px;
+                                            height: 2px;
+                                            background: #ffffff3c;
+                                        }
+                                        Rectangle {
+                                            x: 16px + (parent.width - 32px) * 0.62 - 1.5px;
+                                            y: parent.height - 24px;
+                                            width: 3px;
+                                            height: 12px;
+                                            border-radius: 1.5px;
+                                            background: white;
+                                        }
+                                    }
+                                    Rectangle {
+                                        x: isl.x;
+                                        y: isl.y;
+                                        width: isl.width;
+                                        height: isl.height;
+                                        border-radius: isl.border-radius;
+                                        border-bottom-left-radius: isl.border-bottom-left-radius;
+                                        border-bottom-right-radius: isl.border-bottom-right-radius;
+                                        border-width: 1px;
+                                        border-color: #ffffff38;
+                                    }
+                                }
+                            }
+                            Ipucu { text: "Önizleme: örnek masaüstü üstünde"; horizontal-alignment: center; }
+                        }
+                    }
+                    Bolum { text: "CAM"; }
+                    Kart {
+                        Satir {
+                            baslik: "Cam koyuluğu";
+                            aciklama: "Düşük: arkası daha çok görünür. Yüksek: yazılar her zeminde okunur.";
+                            Kaydirici { deger <=> tint; en-az: 15; en-cok: 95; etiket: "%" + tint; degisti => { degisti(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Ada şekli";
+                            aciklama: "Kapsül ekranın üstünde yüzer, çentik üst kenara yapışır.";
+                            SekilKarti { ad: "Kapsül"; centik: false; secili: !centik; secildi => { centik = false; degisti(); } }
+                            SekilKarti { ad: "Çentik"; centik: true; secili: centik; secildi => { centik = true; degisti(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Köşe yuvarlaklığı";
+                            aciklama: "Az: daha keskin köşeler. Çok: daha yumuşak, hap gibi bir ada.";
+                            Kaydirici { deger <=> radius; en-az: 8; en-cok: 40; etiket: radius + " px"; degisti => { degisti(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Açılışta merhaba";
+                            aciklama: "Uygulama açılınca ada genişleyip el yazısıyla \"hoşgeldin\" yazar, sonra normal haline döner.";
+                            Anahtar { acik <=> greet; degisti => { degisti(); } }
+                        }
+                    }
+                    Bolum { text: "ALBÜM RENGİ"; }
+                    Kart {
+                        Satir {
+                            baslik: "Albüm rengini yansıt";
+                            aciklama: "Çalan şarkının kapak rengi camın içine karışır; sanatçı adı ve ilerleme çizgisi de o rengi alır.";
+                            Anahtar { acik <=> accent; degisti => { degisti(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Renk yoğunluğu";
+                            aciklama: "Albüm renginin ne kadar belirgin olacağı.";
+                            Kaydirici { deger <=> accent-strength; en-az: 10; en-cok: 100; etiket: "%" + accent-strength; degisti => { degisti(); } }
+                        }
+                    }
+                }
+                if sayfa == 4: Sayfa {
+                    baslik: "Hava durumu";
+                    alt: "Veriler Meteoroloji Genel Müdürlüğü'nden (MGM) alınır.";
+                    Kart {
+                        Satir {
+                            baslik: "Konum";
+                            aciklama: "Otomatik: Windows konumu, olmazsa IP adresi.";
+                            HorizontalLayout {
+                                for s[i] in ["Otomatik", "Elle"]: Rectangle {
+                                    property <bool> sec: (i == 0) == otomatik-konum;
+                                    width: st.preferred-width + 40px;
+                                    height: 34px;
+                                    border-top-left-radius: i == 0 ? 8px : 0;
+                                    border-bottom-left-radius: i == 0 ? 8px : 0;
+                                    border-top-right-radius: i == 1 ? 8px : 0;
+                                    border-bottom-right-radius: i == 1 ? 8px : 0;
+                                    border-width: 1px;
+                                    border-color: sec ? Renk.buz : #ffffff16;
+                                    background: sec ? Renk.buz : #00000028;
+                                    st := Text { text: s; font-weight: 600; color: sec ? #0b1a26 : #ffffffaa; }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            otomatik-konum = i == 0;
+                                            degisti();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "İl ve ilçe";
+                            aciklama: "Konumu elle verirsen buraya yaz.";
+                            LineEdit { width: 160px; enabled: !otomatik-konum; placeholder-text: "İl (ör. Kocaeli)"; text <=> il; edited => { degisti(); } }
+                            LineEdit { width: 160px; enabled: !otomatik-konum; placeholder-text: "İlçe (ör. İzmit)"; text <=> ilce; edited => { degisti(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Yenileme aralığı";
+                            aciklama: "Konum ve hava durumu bu sürede bir yeniden alınır.";
+                            Sayici { deger <=> hava-dk; en-az: 1; en-cok: 100; ek: " dk"; degisti => { degisti(); } }
+                        }
+                    }
+                    Ipucu { text: "IP ile bulunan konum şehir düzeyinde yanlış çıkabilir. Doğru çıkmazsa \"Elle\"yi seçip il ve ilçeyi yaz."; }
+                }
+                if sayfa == 5: Sayfa {
+                    baslik: "Sekmeler";
+                    alt: "Adada hangi sayfaların görüneceğini ve sırasını seç.";
+                    Ipucu { text: "İşaretli sekmeler adada görünür. Oklarla sırayı değiştirebilirsin. Ana sayfa her zaman açık kalır."; }
+                    Kart {
+                        for s[i] in sekmeler: VerticalLayout {
+                            if i > 0: Cizgi { }
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 12px;
+                                height: 48px;
+                                spacing: 12px;
+                                Anahtar { y: 11px; acik: s.acik; etkin: s.anahtar != "main"; degisti => { sekme-ac(i); } }
+                                Text { text: s.ad; vertical-alignment: center; horizontal-stretch: 1; color: white; overflow: elide; }
+                                for d in [-1, 1]: Rectangle {
+                                    width: 32px;
+                                    height: 32px;
+                                    y: 8px;
+                                    border-radius: 8px;
+                                    property <bool> olur: d < 0 ? i > 0 : i < sekmeler.length - 1;
+                                    background: olur && ok.has-hover ? #ffffff1a : transparent;
+                                    Text { text: d < 0 ? "▲" : "▼"; font-size: 11px; color: olur ? #ffffffc0 : #ffffff30; }
+                                    ok := TouchArea {
+                                        mouse-cursor: olur ? pointer : default;
+                                        clicked => {
+                                            if (olur) { sekme-tasi(i, d); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if sayfa == 6: Sayfa {
+                    baslik: "Görev çubuğu";
+                    alt: "Adayla aynı buzlu camdan, ekranın altında yüzen görev çubuğu.";
+                    Kart {
+                        Satir {
+                            baslik: "Görev çubuğu";
+                            aciklama: cubuk-calisiyor ? "●  Çalışıyor" : "●  Çalışmıyor";
+                            aciklama-renk: cubuk-calisiyor ? Renk.iyi : #ffffff73;
+                            Dugme { yazi: "Başlat"; tur: "ana"; etkin: !cubuk-calisiyor; tiklandi => { cubuk-baslat(); } }
+                            Dugme { yazi: "Kapat"; tur: "tehlike"; etkin: cubuk-calisiyor; tiklandi => { cubuk-kapat(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Windows görev çubuğunu gizle";
+                            aciklama: "Açıkken Windows'un kendi çubuğu gizlenir, kapatınca geri gelir.";
+                            Anahtar { acik <=> hide-native; degisti => { degisti(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Otomatik gizle";
+                            aciklama: "Bir uygulama tam ekran ya da büyütülmüşken çubuk aşağı kayar; fareyi en alta götürünce geri gelir.";
+                            Anahtar { acik <=> tb-autohide; degisti => { degisti(); } }
+                        }
+                    }
+                    Bolum { text: "BAŞLAT SİMGESİ"; }
+                    Kart {
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 10px;
+                            for satir in [0, 1]: HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                for k in [0, 1, 2]: LogoKarti {
+                                    property <int> n: satir * 3 + k;
+                                    resim: logolar[n].resim;
+                                    ad: logolar[n].ad;
+                                    secili: logo == n;
+                                    secildi => {
+                                        logo = n;
+                                        degisti();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Bolum { text: "SABİTLENEN UYGULAMALAR"; }
+                    Rectangle {
+                        height: 240px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #ffffff18;
+                        background: #0000002e;
+                        if sabitler.length == 0: Text {
+                            text: "Henüz sabitlenen uygulama yok. “Uygulama ekle” ile başla.";
+                            color: Renk.soluk;
+                        }
+                        ScrollView {
+                            content-height: pl.preferred-height;
+                            pl := VerticalLayout {
+                                padding: 6px;
+                                width: parent.visible-width;
+                                for p[i] in sabitler: ListeSatiri {
+                                    yazi: p.ad;
+                                    simge: p.simge;
+                                    simgeli: true;
+                                    secili: i == sabit-secili;
+                                    tiklandi => { sabit-secili = i; }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Dugme { yazi: "+  Uygulama ekle"; tur: "ana"; tiklandi => { sabit-ekle(); } }
+                        Dugme { yazi: "Windows görev çubuğundan al"; tiklandi => { sabit-al(); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        Dugme { yazi: "▲"; etkin: sabit-secili > 0; tiklandi => { sabit-tasi(-1); } }
+                        Dugme { yazi: "▼"; etkin: sabit-secili >= 0 && sabit-secili < sabitler.length - 1; tiklandi => { sabit-tasi(1); } }
+                        Dugme { yazi: "Kaldır"; tur: "tehlike"; etkin: sabit-secili >= 0; tiklandi => { sabit-kaldir(); } }
+                    }
+                    Ipucu { text: "Oklarla sırayı değiştirebilirsin; görev çubuğu hemen güncellenir. Çubukta bir simgeye sağ tıklayarak da sabitleyip kaldırabilirsin."; }
+                }
+                if sayfa == 7: Sayfa {
+                    baslik: "Masaüstü";
+                    alt: "Duvar kâğıdının üstünde büyük saat, tarih ve küçük bileşenler.";
+                    Bolum { text: "SAAT"; }
+                    Kart {
+                        Satir {
+                            baslik: "Masaüstü saati";
+                            aciklama: "Pencerelerin arkasında, masaüstünde görünür. Win+D ile de kalır.";
+                            Anahtar { acik <=> desk-on; degisti => { degisti(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Boyut";
+                            aciklama: "Saatin ve bileşenlerin büyüklüğü.";
+                            Kaydirici { deger <=> desk-scale; en-az: 60; en-cok: 160; etiket: "%" + desk-scale; degisti => { degisti(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Konum";
+                            aciklama: "Saati fareyle sürükleyerek taşıyabilirsin.";
+                            Dugme { yazi: "Konumu sıfırla"; tiklandi => { saat-sifirla(); } }
+                        }
+                    }
+                    Bolum { text: "BİLEŞENLER"; }
+                    Kart {
+                        Satir {
+                            baslik: "Hava durumu";
+                            aciklama: "Saatin altında sıcaklık, durum ve konum.";
+                            Anahtar { acik <=> desk-weather; degisti => { degisti(); } }
+                        }
+                        Cizgi { }
+                        Satir {
+                            baslik: "Sistem kartı";
+                            aciklama: "İşlemci, bellek ve pil (masaüstü bilgisayarda disk) kullanımı.";
+                            Anahtar { acik <=> desk-system; degisti => { degisti(); } }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                height: 44px;
+                padding-left: 36px;
+                padding-right: 36px;
+                spacing: 12px;
+                Text {
+                    text: durum;
+                    font-size: 12px;
+                    color: #ffffffa8;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                if geri-al-var: VerticalLayout {
+                    alignment: center;
+                    Dugme { yazi: "Geri al"; tiklandi => { geri-al(); } }
+                }
+            }
+        }
+    }
+}
+
+/// İlk açılış karşılama ekranı (Python: ada_karsilama.py). Bir kez gösterilir (welcome_done).
+export component Karsilama inherits Window {
+    title: "Dinamik Ada'ya hoş geldin";
+    icon: @image-url("../../DinamikAda.png");
+    width: 540px;
+    background: Renk.zemin;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+    in-out property <bool> autostart: true;
+    in-out property <bool> cubuk: true;
+    in-out property <bool> centik: false;
+    callback bitti();
+    init => { fs.focus(); }
+    fs := FocusScope {
+        // Enter ya da Esc: seçimlerle başla
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Escape) {
+                bitti();
+                return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 32px;
+            padding-top: 28px;
+            spacing: 0;
+            // önizleme: seçilen şekilde ada
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 320px;
+                    height: 96px;
+                    border-radius: 12px;
+                    clip: true;
+                    background: @linear-gradient(135deg, #4f86b8 0%, #1f3550 100%);
+                    Rectangle {
+                        width: 168px;
+                        height: 38px;
+                        y: centik ? 0 : 12px;
+                        animate y { duration: 180ms; easing: ease-out; }
+                        border-radius: centik ? 0 : 19px;
+                        border-bottom-left-radius: 19px;
+                        border-bottom-right-radius: 19px;
+                        background: #0e141ee6;
+                        Text { text: "12:45"; font-weight: 600; color: white; }
+                    }
+                }
+            }
+            Rectangle { height: 18px; }
+            Text { text: "Dinamik Ada'ya hoş geldin"; font-size: 22px; font-weight: 600; color: white; horizontal-alignment: center; }
+            Rectangle { height: 6px; }
+            Text {
+                text: "Üstte müzik, bildirimler ve hızlı ayarlar; altta yeni görev çubuğun.\nBirkaç seçimle başlayalım.";
+                color: Renk.soluk;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            Rectangle { height: 22px; }
+            Kart {
+                Satir {
+                    baslik: "Windows ile başlasın";
+                    aciklama: "Bilgisayar açılınca ada ve görev çubuğu hazır olsun.";
+                    Anahtar { acik <=> autostart; }
+                }
+                Cizgi { }
+                Satir {
+                    baslik: "Yeni görev çubuğunu kullan";
+                    aciklama: "Windows'un görev çubuğu gizlenir; ayarlardan geri açabilirsin.";
+                    Anahtar { acik <=> cubuk; }
+                }
+                Cizgi { }
+                Satir {
+                    baslik: "Ada şekli";
+                    aciklama: "Yüzen kapsül ya da ekranın üstüne yapışık çentik.";
+                    Dugme { yazi: "Kapsül"; tur: centik ? "" : "ana"; tiklandi => { centik = false; } }
+                    Dugme { yazi: "Çentik"; tur: centik ? "ana" : ""; tiklandi => { centik = true; } }
+                }
+            }
+            Rectangle { height: 20px; }
+            Bolum { text: "KISA YOLLAR"; }
+            Rectangle { height: 8px; }
+            for t in ["Adanın üstüne gel: büyür, sekmeler arasında gezin",
+                      "Görev çubuğunda saate tıkla: bildirim geçmişi",
+                      "Ağ, ses ya da pil simgesine tıkla: hızlı ayarlar"]: Text {
+                text: "•   " + t;
+                height: 22px;
+                color: #ffffffc8;
+            }
+            Rectangle { height: 22px; }
+            HorizontalLayout {
+                spacing: 12px;
+                Ipucu { text: "Hepsini sonra Ayarlar'dan değiştirebilirsin."; vertical-alignment: center; horizontal-stretch: 1; }
+                Dugme { yazi: "Başla"; tur: "ana"; tiklandi => { bitti(); } }
+            }
+        }
+    }
+}
+
+/// Kurulum ve kaldırma pencerelerinin ortak üst kısmı
+component Baslik inherits VerticalLayout {
+    in property <string> alt;
+    spacing: 6px;
+    HorizontalLayout {
+        alignment: center;
+        Image { source: @image-url("../../DinamikAda.png"); width: 72px; height: 72px; }
+    }
+    Rectangle { height: 4px; }
+    Text { text: "Dinamik Ada"; font-size: 24px; font-weight: 600; color: white; horizontal-alignment: center; }
+    Text { text: alt; color: Renk.soluk; horizontal-alignment: center; wrap: word-wrap; }
+}
+
+/// Kendini kuran exe: İndirilenler'den çalıştırılınca açılır.
+export component Kurulum inherits Window {
+    title: "Dinamik Ada kurulumu";
+    icon: @image-url("../../DinamikAda.png");
+    width: 500px;
+    background: Renk.zemin;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+    in property <bool> guncelleme;
+    in property <string> yer;
+    in-out property <bool> baslat-menusu: true;
+    in-out property <bool> masaustu: false;
+    in property <bool> mesgul;
+    in property <bool> bitti;
+    in property <string> durum;
+    in property <string> hata;
+    callback kur();
+    callback vazgec();
+    VerticalLayout {
+        padding: 32px;
+        spacing: 0;
+        Baslik {
+            alt: guncelleme
+                ? "Yeni sürüm kurulacak. Ayarların, notların ve sabitlediğin uygulamalar korunur."
+                : "Ekranın üstünde ada, altta yeni görev çubuğu ve masaüstü saati. Yönetici izni gerekmez.";
+        }
+        Rectangle { height: 22px; }
+        Kart {
+            Satir {
+                baslik: "Başlat menüsüne ekle";
+                aciklama: "Başlat menüsünde \"Dinamik Ada\" görünür.";
+                Anahtar { acik <=> baslat-menusu; etkin: !mesgul && !bitti; }
+            }
+            Cizgi { }
+            Satir {
+                baslik: "Masaüstüne kısayol";
+                Anahtar { acik <=> masaustu; etkin: !mesgul && !bitti; }
+            }
+        }
+        Rectangle { height: 12px; }
+        Ipucu { text: "Kurulacağı yer: " + yer; }
+        Rectangle { height: 18px; }
+        if hata != "": Text { text: hata; color: #ff9a9a; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: durum;
+                color: bitti ? Renk.iyi : Renk.soluk;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if !bitti: Dugme { yazi: "Vazgeç"; etkin: !mesgul; tiklandi => { vazgec(); } }
+            if !bitti: Dugme { yazi: guncelleme ? "Güncelle" : "Kur"; tur: "ana"; etkin: !mesgul; tiklandi => { kur(); } }
+        }
+    }
+}
+
+/// Kaldırma (Ayarlar > Uygulamalar ya da DinamikAda.exe --kaldir)
+export component Kaldir inherits Window {
+    title: "Dinamik Ada'yı kaldır";
+    icon: @image-url("../../DinamikAda.png");
+    width: 480px;
+    background: Renk.zemin;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+    in-out property <bool> veriler: false;
+    in property <bool> mesgul;
+    in property <bool> bitti;
+    in property <string> durum;
+    in property <string> hata;
+    callback kaldir();
+    callback kapat();
+    VerticalLayout {
+        padding: 32px;
+        spacing: 0;
+        Baslik {
+            alt: bitti ? "Dinamik Ada kaldırıldı. Windows görev çubuğun geri geldi." : "Dinamik Ada bilgisayarından kaldırılsın mı? Windows görev çubuğun geri gelir.";
+        }
+        Rectangle { height: 22px; }
+        if !bitti: Kart {
+            Satir {
+                baslik: "Ayarlarımı ve notlarımı da sil";
+                aciklama: "Kapalıysa yeniden kurduğunda kaldığın yerden devam edersin.";
+                Anahtar { acik <=> veriler; etkin: !mesgul; }
+            }
+        }
+        Rectangle { height: 18px; }
+        if hata != "": Text { text: hata; color: #ff9a9a; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 10px;
+            Text { text: durum; color: Renk.soluk; vertical-alignment: center; horizontal-stretch: 1; }
+            if !bitti: Dugme { yazi: "Vazgeç"; etkin: !mesgul; tiklandi => { kapat(); } }
+            Dugme {
+                yazi: bitti ? "Kapat" : "Kaldır";
+                tur: bitti ? "ana" : "tehlike";
+                etkin: !mesgul;
+                tiklandi => {
+                    if (bitti) {
+                        kapat();
+                    } else {
+                        kaldir();
+                    }
+                }
+            }
+        }
+    }
+}
+

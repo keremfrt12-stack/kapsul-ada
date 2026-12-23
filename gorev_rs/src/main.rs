@@ -1,10 +1,14 @@
-// Dinamik Ada v1.1
-// Görev çubuğu (Rust). Python sürümüyle aynı görünüm; açılışta Python ve Qt'yi beklemeden,
-// yalnızca Windows'un zaten bellekte olan kütüphaneleriyle anında çizilir.
-// Ada (müzik, ayarlar) Python'da kalır: bu çubuk açılınca DinamikAda.exe'yi başlatır.
+// Dinamik Ada v2.1
+// Uygulamanın tamamı bu program: görev çubuğu (ana iş parçacığı), ada ve masaüstü saati (kendi
+// iş parçacıklarında); --ayarlar ve --karsilama kipleri ayrı süreçte açılır. Python yok.
 #![windows_subsystem = "windows"]
 #![allow(unsafe_op_in_unsafe_fn)]
 
+mod ada;
+mod ayarlar;
+mod logolar;
+mod masaustu;
+mod kurulum;
 mod cizim;
 mod hizli;
 mod kablosuz;
@@ -41,20 +45,21 @@ pub const ICON: f32 = 28.0;
 pub const RADIUS: f32 = 16.0;
 pub const BAT_W: f32 = 58.0;
 
-const PY_MUTEX: PCWSTR = w!("Local\\DinamikAda.Ana");
+const CUBUK_MUTEX: PCWSTR = w!("Local\\DinamikAda.Cubuk");
+/// Görev çubuğu bu süreçte açık mı (açılıyor ya da çalışıyor)
+static CUBUK_ACIK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Uygulama kapanıyor (çubuk kapanınca süreç de bitsin)
+static CIKIS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const WM_REFRESH: u32 = WM_APP + 1;
 const WM_ICONS: u32 = WM_APP + 2;
+/// adanın bildirdiği şarkı kuyrukta (WM_COPYDATA çubuk meşgulken gelebilir)
+const WM_MEDIA: u32 = WM_APP + 3;
 const T_TICK: usize = 1;
 const T_TRAY: usize = 3;
 const T_EDGE: usize = 4;
 const T_ANIM: usize = 5;
 const T_TIP: usize = 6;
-const T_ADA: usize = 7;
 
-thread_local! {
-    /// Açılışta adanın kayıtlı görüntüsünü gösteren geçici pencere (gerçek ada gelince kapanır).
-    static ADA_PH: std::cell::Cell<(isize, Option<Instant>, Option<Instant>)> = const { std::cell::Cell::new((0, None, None)) };
-}
 const SLIDE_MS: f32 = 180.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -95,7 +100,7 @@ pub struct Durum {
     pub fg: HWND,
     pub bat: Option<(u8, bool)>,
     pub start_logo: Option<ikon::Ikon>,
-    pub start_mtime: u64,
+    pub start_name: String,
     pub bat_at: Instant,
     pub net: Option<bool>,
     pub tint: f32,
@@ -113,7 +118,6 @@ pub struct Durum {
     pub tray_rect: Option<cizim::Rect>,
     pub tray_ticks: u32,
     pub win_rect: (i32, i32, i32, i32),
-    pub python_started: bool,
     pub closing: bool,
     pub autohide: bool,
     pub off: f32,                          // 0 görünür, 1 aşağı kaymış
@@ -131,10 +135,13 @@ pub struct Durum {
 thread_local! {
     static DURUM: RefCell<Option<Durum>> = RefCell::new(None);
     static OWN: RefCell<HWND> = RefCell::new(HWND(0));
+    static MEDYA_KUYRUK: RefCell<Option<serde_json::Value>> = const { RefCell::new(None) };
 }
 
+/// Çubuğun durumu. Windows başka bir pencereye beklerken (ör. Explorer'ın çubuğunu gizlerken) gelen
+/// eşzamanlı mesajlar wndproc'u iç içe çağırabilir: durum o an kullanılıyorsa iş atlanır (çökmez).
 fn with<R>(f: impl FnOnce(&mut Durum) -> R) -> Option<R> {
-    DURUM.with(|d| d.borrow_mut().as_mut().map(f))
+    DURUM.with(|d| d.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
 fn data_dir() -> PathBuf {
@@ -175,38 +182,137 @@ fn battery() -> Option<(u8, bool)> {
     Some((s.BatteryLifePercent, s.ACLineStatus == 1))
 }
 
-fn python_running() -> bool {
-    unsafe {
-        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PY_MUTEX) {
-            Ok(h) => {
-                let _ = CloseHandle(h);
-                true
+/// Ada (Rust) bu iş parçacığında, kendi mesaj döngüsüyle çalışır; masaüstü saati kendi iş parçacığında.
+fn start_island(dir: &std::path::Path) {
+    let d = dir.to_path_buf();
+    std::thread::spawn(move || masaustu::calistir(d));
+    ada::calistir(dir.to_path_buf(), false);
+}
+
+/// Uygulamanın tamamını kapat (ada menüsündeki Çıkış, ayarlardaki Kapat): yaşam döngüsü izleyicisi
+/// app_quit'i görür, çubuğu düzgünce kapatır (Windows çubuğu geri gelir) ve süreci bitirir.
+pub fn uygulamayi_kapat(dir: &std::path::Path) {
+    veri::update(&dir.join("ada_ayar.json"), "app_quit", serde_json::json!(true));
+}
+
+/// Eskiden Python sürecinin işleri: kapanma isteği, çubuğu açıp kapatma, başlangıç kaydı.
+fn yasam(dir: PathBuf) {
+    use std::sync::atomic::Ordering;
+    let p = dir.join("ada_ayar.json");
+    let mut son = 0u64;
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let m = veri::mtime(&p);
+        if m == son {
+            continue;
+        }
+        son = m;
+        let v = veri::read_json(&p).unwrap_or(serde_json::json!({}));
+        let b = |k: &str, d: bool| v.get(k).and_then(|x| x.as_bool()).unwrap_or(d);
+        if b("app_quit", false) {
+            veri::update(&p, "app_quit", serde_json::Value::Null);
+            veri::log(&dir, "kapanıyor (app_quit)");
+            CIKIS.store(true, Ordering::SeqCst);
+            if CUBUK_ACIK.load(Ordering::SeqCst) {
+                unsafe {
+                    let h = FindWindowW(w!("DinamikAda.GorevRs"), PCWSTR::null());
+                    let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                // çubuk Windows çubuğunu geri getirip kapanır; takılırsa yine de çık
+                for _ in 0..40 {
+                    if !CUBUK_ACIK.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
             }
-            Err(_) => false,
+            std::process::exit(0);
+        }
+        baslangic_kaydi(b("autostart", true));
+        if b("taskbar_on", true) && !CUBUK_ACIK.load(Ordering::SeqCst) {
+            // çubuk ayarlardan yeniden açıldı: süreç kendini çubukla yeniden başlatır
+            veri::log(&dir, "görev çubuğu açıldı: yeniden başlatılıyor");
+            use std::os::windows::process::CommandExt;
+            if let Ok(exe) = std::env::current_exe() {
+                if std::process::Command::new(exe).arg("--yeniden").arg("--dir").arg(&dir).creation_flags(0x08000000).spawn().is_ok() {
+                    std::process::exit(0);
+                }
+            }
         }
     }
 }
 
-fn start_python(dir: &std::path::Path) {
-    if arg("--python-yok") || python_running() {
+/// HKCU Run kaydı (Windows'un olağan açılış yolu). Geliştirme derlemesi (target\) kaydı ele geçirmez.
+fn baslangic_kaydi(on: bool) {
+    use windows::Win32::System::Registry::{RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ};
+    let Ok(exe) = std::env::current_exe() else { return };
+    let yol = exe.to_string_lossy().to_string();
+    if yol.to_lowercase().contains("\\target\\") {
         return;
     }
-    let exe = dir.join("DinamikAda.exe");
-    if !exe.exists() {
-        veri::log(dir, "DinamikAda.exe bulunamadı, ada başlatılmadı");
-        return;
-    }
-    let e = wide(&exe.to_string_lossy());
-    let d = wide(&dir.to_string_lossy());
+    let istenen = format!("\"{yol}\"");
+    let (anahtar, ad) = (w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"), w!("DinamikAda"));
     unsafe {
-        ShellExecuteW(None, w!("open"), PCWSTR(e.as_ptr()), w!("--baslangic"), PCWSTR(d.as_ptr()), SW_SHOWNORMAL);
+        let mut buf = [0u16; 1024];
+        let mut n = (buf.len() * 2) as u32;
+        let su_an = RegGetValueW(HKEY_CURRENT_USER, anahtar, ad, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut n))
+            .is_ok()
+            .then(|| String::from_utf16_lossy(&buf[..(n as usize / 2).saturating_sub(1)]));
+        if on && su_an.as_deref() != Some(istenen.as_str()) {
+            let v = wide(&istenen);
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, anahtar, ad, REG_SZ.0, Some(v.as_ptr() as _), (v.len() * 2) as u32);
+        } else if !on && su_an.is_some() {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, anahtar, ad);
+        }
     }
-    veri::log(dir, &format!("ada başlatıldı: {:.2} sn", veri::since_process_start()));
 }
 
 fn main() {
     let t0 = Instant::now();
     let dir = data_dir();
+    // Geliştirme: yalnızca Rust adası; kullanıcının adasıyla çakışmasın diye aşağıda durur, ayar yazmaz.
+    if arg("--ada-test") || arg("--ada-png") {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        ada::calistir(dir, true);
+        return;
+    }
+    if arg("--ayarlar") {
+        ayarlar::calistir(dir);
+        return;
+    }
+    if arg("--masaustu-test") {
+        // geliştirme: yalnızca masaüstü saati (--dir ile kopya klasörde)
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        let h = ada::hava::Hava::baslat(ada::hava::HavaAyar { auto: true, manual: None, minutes: 15 });
+        let o = ada::olcum::Olcer::baslat();
+        let _ = masaustu::VERI.set((h.veri.clone(), o.veri.clone()));
+        masaustu::calistir(dir);
+        return;
+    }
+    if arg("--kaldir") {
+        ayarlar::kaldir_penceresi();
+        return;
+    }
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(i) = args.iter().position(|a| a == "--kaldir-son") {
+            kurulum::kaldir_son(&args[i + 1..]);
+            return;
+        }
+    }
+    // indirilen exe (kurulmamış): önce kurulum
+    if kurulum::kurulum_gerekli() && !arg("--yeniden") && !arg("--karsilama") && !arg("--hizli") {
+        ayarlar::kurulum_penceresi();
+        return;
+    }
+    if arg("--karsilama") {
+        ayarlar::karsilama(dir);
+        return;
+    }
     // Hızlı ayarlar (adadan): DinamikAdaCubuk.exe --hizli <komut> [değer]
     {
         let args: Vec<String> = std::env::args().collect();
@@ -254,9 +360,23 @@ fn main() {
         veri::log(&dir, &format!("tepsi-test: toggle={r} panel görünür={} ({} ms)", tepsi::overflow_visible(), t.elapsed().as_millis()));
         return;
     }
+    if arg("--yeniden") {
+        // önceki süreç kapanıyor: tek kopya kilidi bırakılana kadar bekle (en çok 10 sn)
+        for _ in 0..50 {
+            match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, CUBUK_MUTEX) } {
+                Ok(h) => unsafe {
+                    let _ = CloseHandle(h);
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                },
+                Err(_) => break,
+            }
+        }
+    }
     unsafe {
-        let _ = CreateMutexW(None, false, w!("Local\\DinamikAda.Cubuk"));
+        let _ = CreateMutexW(None, false, CUBUK_MUTEX);
         if std::io::Error::last_os_error().raw_os_error() == Some(183) && !arg("--yukari") {
+            // zaten çalışıyor: kullanıcı programa yeniden tıkladı, ayarları aç
+            ayarlar::calistir(dir);
             return;
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -265,9 +385,32 @@ fn main() {
     veri::log(&dir, &format!("--- başladı ({:.2} sn)", veri::since_process_start()));
 
     let prefs_path = dir.join("ada_ayar.json");
+    {
+        // önceki oturumdan kalmış kapanma isteği yeni oturumu kapatmasın
+        let v = veri::read_json(&prefs_path).unwrap_or_default();
+        if v.get("app_quit").is_some() || v.get("taskbar_quit").is_some() {
+            veri::update_many(&prefs_path, vec![("app_quit".into(), serde_json::Value::Null), ("taskbar_quit".into(), serde_json::Value::Null)]);
+        }
+        // ilk açılış: karşılama ekranı (bir kez)
+        if v.get("welcome_done").and_then(|x| x.as_bool()) != Some(true) {
+            let d = dir.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                use std::os::windows::process::CommandExt;
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).arg("--karsilama").arg("--dir").arg(&d).creation_flags(0x08000000).spawn();
+                }
+            });
+        }
+    }
+    CUBUK_ACIK.store(veri::get_bool(&prefs_path, "taskbar_on", true), std::sync::atomic::Ordering::SeqCst);
+    {
+        let d = dir.clone();
+        std::thread::spawn(move || yasam(d));
+    }
     if !veri::get_bool(&prefs_path, "taskbar_on", true) {
         veri::log(&dir, "görev çubuğu ayarlardan kapalı: yalnızca ada");
-        start_python(&dir);
+        start_island(&dir);
         return;
     }
     let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap().into() };
@@ -302,26 +445,17 @@ fn main() {
         }
         veri::log(&dir, &format!("kayıtlı görüntü gösterildi: {:.2} sn", veri::since_process_start()));
     }
-    // Ada da Python ve Qt yüklenene kadar (açılışta birkaç saniye) kayıtlı, yazısız görüntüsüyle dursun.
-    if !arg("--python-yok") && !python_running() {
-        show_island_placeholder(hinst, &dir);
-    }
     // Windows çubuğu zaten oluştuysa bizimki görünür görünmez gizle (ikisi birlikte durmasın).
     let early_hidden = !yerli::bars().is_empty();
     if early_hidden {
         yerli::set_hidden(&dir, true);
         veri::log(&dir, &format!("Windows çubuğu gizlendi: {:.2} sn", veri::since_process_start()));
     }
-    // Ada (Python) yüklenmesi uzun sürüyor: arka planda hemen başlasın, çubuğu bekletmesin.
-    {
+    // Ada kendi iş parçacığında: çubuğu bekletmesin.
+    let ada_is = {
         let d = dir.clone();
-        std::thread::spawn(move || {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            }
-            start_python(&d);
-        });
-    }
+        std::thread::spawn(move || start_island(&d))
+    };
     ikon::init(&dir);
     pencere::load_key_cache(&dir);
     dark_menus();
@@ -333,8 +467,8 @@ fn main() {
         apps: Vec::new(),
         fg: HWND(0),
         bat: battery(),
-        start_logo: load_start_logo(&dir, dpr),
-        start_mtime: veri::mtime(&logo_path(&dir)),
+        start_logo: load_start_logo(&start_name(&dir), dpr),
+        start_name: start_name(&dir),
         bat_at: Instant::now(),
         net: if arg("--internet-yok") { Some(false) } else { sistem::internet() },
         tint,
@@ -356,7 +490,6 @@ fn main() {
         tray_rect: None,
         tray_ticks: 0,
         win_rect: (0, 0, 0, 0),
-        python_started: true, // main() başında başlatıldı
         closing: false,
         autohide,
         off: 0.0,
@@ -378,7 +511,6 @@ fn main() {
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(hwnd, T_TICK, 500, None);
-        SetTimer(hwnd, T_ADA, 100, None);
         SetTimer(hwnd, T_EDGE, 60, None);
         // öndeki pencere değişince hemen yenile (etkin uygulama çizgisi gecikmesin)
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_win_event), 0, 0, WINEVENT_OUTOFCONTEXT);
@@ -391,6 +523,12 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+    CUBUK_ACIK.store(false, std::sync::atomic::Ordering::SeqCst);
+    // çubuk ayarlardan kapatıldıysa ada ve masaüstü saati çalışmaya devam eder
+    if !CIKIS.load(std::sync::atomic::Ordering::SeqCst) {
+        veri::log(&dir, "görev çubuğu kapandı, ada sürüyor");
+        let _ = ada_is.join();
     }
 }
 
@@ -502,42 +640,33 @@ fn render(hwnd: HWND) {
 }
 
 /// Yarım saniyede bir: ayarlar, Windows çubuğu, tam ekran, ada süreci.
-/// Adanın yazdığı Başlat logosu: simge_onbellek/baslat_rs.bin (genişlik, yükseklik + BGRA).
-fn logo_path(dir: &std::path::Path) -> PathBuf {
-    dir.join("simge_onbellek").join("baslat_rs.bin")
+/// Ayarlarda seçilen Başlat logosu (ada_ayar.json "start_logo").
+fn start_name(dir: &std::path::Path) -> String {
+    veri::read_json(&dir.join("ada_ayar.json"))
+        .and_then(|v| v.get("start_logo").and_then(|x| x.as_str()).map(String::from))
+        .unwrap_or_else(|| logolar::DEFAULT.into())
 }
 
-fn load_start_logo(dir: &std::path::Path, dpr: f32) -> Option<ikon::Ikon> {
-    let b = std::fs::read(logo_path(dir)).ok()?;
-    if b.len() < 8 {
-        return None;
-    }
-    let w = i32::from_le_bytes(b[0..4].try_into().ok()?);
-    let h = i32::from_le_bytes(b[4..8].try_into().ok()?);
-    if w <= 0 || h <= 0 || w > 512 || b.len() != 8 + (w * h * 4) as usize {
-        return None;
-    }
-    if (w as f32 - 34.0 * dpr).abs() > 1.5 {
-        return None; // başka ekran ölçeği için yazılmış: ada yenisini yazana kadar ızgara
-    }
-    Some(ikon::Ikon { w: w as u32, h: h as u32, bgra: std::rc::Rc::new(b[8..].to_vec()) })
+fn load_start_logo(name: &str, dpr: f32) -> Option<ikon::Ikon> {
+    let px = (logolar::BOX * dpr).round() as u32;
+    let b = logolar::ciz_px(name, px)?;
+    Some(ikon::Ikon { w: px, h: px, bgra: std::rc::Rc::new(b) })
 }
 
 fn tick(hwnd: HWND) {
     let mut redraw = false;
     let mut quit = false;
     with(|st| {
-        let lm = veri::mtime(&logo_path(&st.dir));
-        if lm != st.start_mtime {
-            st.start_mtime = lm;
-            st.start_logo = load_start_logo(&st.dir, st.dpr);
-            redraw = true;
-        }
         let prefs_path = st.dir.join("ada_ayar.json");
         let pm = veri::mtime(&prefs_path);
         if pm != st.prefs_mtime {
             st.prefs_mtime = pm;
             (st.tint, st.autohide) = veri::prefs(&st.dir);
+            let ad = start_name(&st.dir);
+            if ad != st.start_name {
+                st.start_logo = load_start_logo(&ad, st.dpr);
+                st.start_name = ad;
+            }
             if !veri::get_bool(&prefs_path, "taskbar_on", true) {
                 quit = true;
             }
@@ -560,11 +689,6 @@ fn tick(hwnd: HWND) {
             }
         } else if !tepsi::overflow_visible() {
             yerli::enforce();
-        }
-        // ada: çubuk ekrana çizildikten sonra başlat
-        if st.painted && !st.python_started {
-            st.python_started = true;
-            start_python(&st.dir);
         }
         // tam ekran uygulama (oyun, video) öndeyse çubuk çekilir
         let fs = pencere::foreground_is_fullscreen(hwnd);
@@ -707,7 +831,7 @@ fn save_snapshot(st: &mut Durum, sw: i32, sh: i32) {
     }
     let pinned: Vec<&Uyg> = st.apps.iter().filter(|a| a.pinned).collect();
     let sig = format!("{}|{}|{}|{}|{}|{}|{}", pinned.iter().map(|a| a.key.as_str()).collect::<Vec<_>>().join(";"),
-                      st.tint, st.dpr, st.bat.is_some(), sw, sh, st.start_mtime);
+                      st.tint, st.dpr, st.bat.is_some(), sw, sh, st.start_name);
     if sig == st.snap_sig {
         return;
     }
@@ -788,67 +912,6 @@ fn show_snapshot(hwnd: HWND, path: &std::path::Path) -> bool {
     }
 }
 
-/// Adanın son kaydedilen (yazısız) görüntüsünü tıklamaları geçiren bir pencerede gösterir.
-fn show_island_placeholder(hinst: HINSTANCE, dir: &std::path::Path) {
-    let path = dir.join("simge_onbellek").join("ada_rs.bin");
-    if !path.exists() {
-        return;
-    }
-    unsafe {
-        let class = w!("DinamikAda.AdaOnizleme");
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(placeholder_proc),
-            hInstance: hinst,
-            lpszClassName: class,
-            ..Default::default()
-        };
-        RegisterClassExW(&wc);
-        let h = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-            class, w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hinst, None,
-        );
-        if h.0 == 0 {
-            return;
-        }
-        if show_snapshot(h, &path) {
-            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-            ADA_PH.with(|c| c.set((h.0, Some(Instant::now()), None)));
-            veri::log(dir, &format!("ada görüntüsü gösterildi: {:.2} sn", veri::since_process_start()));
-        } else {
-            let _ = DestroyWindow(h);
-        }
-    }
-}
-
-unsafe extern "system" fn placeholder_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    DefWindowProcW(h, m, w, l)
-}
-
-/// Gerçek ada göründükten kısa süre sonra (o da çizilsin diye) ya da en geç 40 sn'de geçici görüntüyü kapat.
-fn check_island_placeholder() {
-    ADA_PH.with(|c| {
-        let (h, born, seen) = c.get();
-        if h == 0 {
-            return;
-        }
-        let real = unsafe { FindWindowW(None, w!("DinamikAda.Ada")) };
-        let visible = real.0 != 0 && unsafe { IsWindowVisible(real).as_bool() };
-        let seen = if visible && seen.is_none() { Some(Instant::now()) } else { seen };
-        let done = seen.map(|t| t.elapsed().as_millis() > 350).unwrap_or(false)
-            || pencere::foreground_is_fullscreen(HWND(h))
-            || born.map(|t| t.elapsed().as_secs() > 40).unwrap_or(true);
-        if done {
-            unsafe {
-                let _ = DestroyWindow(HWND(h));
-            }
-            c.set((0, None, None));
-        } else {
-            c.set((h, born, seen));
-        }
-    });
-}
-
 fn y_for(st: &Durum, sh: i32, ph: i32) -> i32 {
     let up = if arg("--yukari") { (200.0 * st.dpr) as i32 } else { 0 };
     sh - ph - up + (st.off * (ph as f32 + 2.0 * st.dpr)).round() as i32
@@ -925,11 +988,11 @@ fn check_autohide(hwnd: HWND) {
     });
 }
 
+/// Ayarlar uygulaması: aynı programın --ayarlar kipi (zaten açıksa öne gelir).
 fn open_settings(dir: &std::path::Path) {
-    let exe = wide(&dir.join("DinamikAda.exe").to_string_lossy());
-    let d = wide(&dir.to_string_lossy());
-    unsafe {
-        ShellExecuteW(None, w!("open"), PCWSTR(exe.as_ptr()), w!("--ayarlar"), PCWSTR(d.as_ptr()), SW_SHOWNORMAL);
+    use std::os::windows::process::CommandExt;
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).arg("--ayarlar").current_dir(dir).creation_flags(0x08000000).spawn();
     }
 }
 
@@ -1103,13 +1166,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 tick(hwnd);
                 LRESULT(0)
             }
-            WM_TIMER if wp.0 == T_ADA => {
-                check_island_placeholder();
-                if ADA_PH.with(|c| c.get().0) == 0 {
-                    let _ = KillTimer(hwnd, T_ADA);
-                }
-                LRESULT(0)
-            }
             WM_TIMER if wp.0 == T_EDGE => {
                 check_autohide(hwnd);
                 LRESULT(0)
@@ -1210,10 +1266,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if cds.dwData == 1 && !cds.lpData.is_null() {
                     let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
                     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) {
-                        on_media(hwnd, &v);
+                        // gönderen ada beklerken çubuk meşgul olabilir: sonra işle
+                        MEDYA_KUYRUK.with(|k| *k.borrow_mut() = Some(v));
+                        let _ = PostMessageW(hwnd, WM_MEDIA, WPARAM(0), LPARAM(0));
                     }
                 }
                 LRESULT(1)
+            }
+            WM_MEDIA => {
+                if let Some(v) = MEDYA_KUYRUK.with(|k| k.borrow_mut().take()) {
+                    on_media(hwnd, &v);
+                }
+                LRESULT(0)
             }
             WM_LBUTTONDOWN => {
                 hide_tip(hwnd);

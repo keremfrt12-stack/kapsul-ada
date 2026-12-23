@@ -23,7 +23,6 @@ const SKIP_EXE: [&str; 6] = [
 pub struct Pencere {
     pub hwnd: HWND,
     pub exe: String,
-    pub title: String,
 }
 
 thread_local! {
@@ -110,8 +109,7 @@ pub fn list(own: HWND) -> Vec<Pencere> {
         if GetWindow(h, GW_OWNER).0 != 0 && !app {
             return TRUE;
         }
-        let t = title(h);
-        if t.is_empty() || cloaked(h) {
+        if title(h).is_empty() || cloaked(h) {
             return TRUE;
         }
         let exe = pid_exe(window_pid(h));
@@ -119,7 +117,7 @@ pub fn list(own: HWND) -> Vec<Pencere> {
         if SKIP_EXE.contains(&base.as_str()) {
             return TRUE;
         }
-        out.push(Pencere { hwnd: h, exe, title: t });
+        out.push(Pencere { hwnd: h, exe });
         TRUE
     }
     let mut ctx: (&mut Vec<Pencere>, HWND) = (&mut out, own);

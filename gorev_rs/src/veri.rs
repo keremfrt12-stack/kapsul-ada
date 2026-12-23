@@ -95,6 +95,11 @@ pub fn get_bool(p: &Path, key: &str, default: bool) -> bool {
 
 /// Yalnızca bir anahtarı değiştir (Null: sil). Dosya okunamıyorsa dokunma: ayarlar silinmesin.
 pub fn update(p: &Path, key: &str, val: serde_json::Value) {
+    update_many(p, vec![(key.to_string(), val)]);
+}
+
+/// Verilen anahtarları değiştir (Null: sil); diğerleri (adanın yazdığı konum gibi) korunur.
+pub fn update_many(p: &Path, kv: Vec<(String, serde_json::Value)>) {
     let mut v = if p.exists() {
         match read_json(p) {
             Some(v) => v,
@@ -104,10 +109,12 @@ pub fn update(p: &Path, key: &str, val: serde_json::Value) {
         serde_json::json!({})
     };
     if let Some(m) = v.as_object_mut() {
-        if val.is_null() {
-            m.remove(key);
-        } else {
-            m.insert(key.to_string(), val);
+        for (key, val) in kv {
+            if val.is_null() {
+                m.remove(&key);
+            } else {
+                m.insert(key, val);
+            }
         }
     }
     write_json(p, &v);
